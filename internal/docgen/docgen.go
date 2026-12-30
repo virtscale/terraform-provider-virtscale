@@ -1,7 +1,3 @@
-// Package docgen writes the documentation of the provider (docs/) from its schemas and the examples/ directory. The
-// pages are what the schemas say, so they cannot drift from them: a test regenerates them and compares (`go generate
-// ./...` rewrites them). The guides in docs/guides that a person wrote are not generated: Generate only lists them in the
-// index, from the front matter of each. It is used by a test and by tools/gendocs only.
 package docgen
 
 import (
@@ -26,18 +22,16 @@ import (
 	vsprovider "gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/provider"
 )
 
-// field is one attribute reduced to what a page says about it.
 type field struct {
 	name                                 string
 	typ, desc                            string
 	required, optional, computed, secret bool
 	replaces                             bool
-	validation                           []string // what the validators of the attribute say they accept
+	validation                           []string
 	nestedTitle                          string
 	nested                               []field
 }
 
-// attribute is what the three schema kinds' attributes have in common.
 type attribute interface {
 	GetDescription() string
 	IsRequired() bool
@@ -65,7 +59,6 @@ func typeName(t attr.Type) string {
 	return "Object"
 }
 
-// forcesReplacement reports whether a plan modifier of the attribute destroys and recreates the resource.
 func forcesReplacement(a any) bool {
 	ctx := context.Background()
 	says := func(d string) bool { return strings.Contains(d, "destroy and recreate") }
@@ -100,7 +93,6 @@ func forcesReplacement(a any) bool {
 	return false
 }
 
-// validatorTexts is what the validators of an attribute or block say they accept, in the order they are declared.
 func validatorTexts(a any) []string {
 	ctx := context.Background()
 	var out []string
@@ -273,13 +265,11 @@ func front(title, description string) string {
 	return fmt.Sprintf("---\npage_title: %q\nsubcategory: \"\"\ndescription: |-\n  %s\n---\n\n", title, oneLine(description))
 }
 
-// Generate returns the pages of docs/ (relative to root, with forward slashes) with their content.
 func Generate(root string) (map[string]string, error) {
 	ctx := context.Background()
 	p := vsprovider.New("dev")()
 	pages := map[string]string{}
 
-	// the provider page (index.md); the lists of resources and data sources are added when they are known
 	var ps provider.SchemaResponse
 	p.Schema(ctx, provider.SchemaRequest{}, &ps)
 	var index strings.Builder
@@ -373,11 +363,8 @@ func Generate(root string) (map[string]string, error) {
 	return pages, nil
 }
 
-// guideEntry is a guide as the index lists it.
 type guideEntry struct{ file, title, summary string }
 
-// frontMatter reads the page_title (without the provider suffix) and the description of a page's front matter, the two
-// things the index shows of a guide. ok is false when either is missing.
 func frontMatter(page string) (title, description string, ok bool) {
 	rest, found := strings.CutPrefix(page, "---\n")
 	if !found {
@@ -395,7 +382,7 @@ func frontMatter(page string) (title, description string, ok bool) {
 		case strings.TrimSpace(l) == "description: |-":
 			var text []string
 			for _, d := range lines[i+1:] {
-				if !strings.HasPrefix(d, "  ") { // the block ends at the first line that is not indented
+				if !strings.HasPrefix(d, "  ") {
 					break
 				}
 				text = append(text, strings.TrimSpace(d))
@@ -406,8 +393,6 @@ func frontMatter(page string) (title, description string, ok bool) {
 	return title, description, title != "" && description != ""
 }
 
-// guideEntries lists the guides for the index: the generated one and every page a person wrote in docs/guides, by file
-// name. A hand-written page whose front matter lacks a title or a description is an error, because the registry needs both.
 func guideEntries(root string) ([]guideEntry, error) {
 	entries := []guideEntry{{secretsGuideFile, secretsGuideTitle, secretsGuideDescription}}
 	files, err := filepath.Glob(filepath.Join(root, "docs", "guides", "*.md"))
@@ -433,7 +418,6 @@ func guideEntries(root string) ([]guideEntry, error) {
 	return entries, nil
 }
 
-// firstSentence is the description up to its first full stop, on one line.
 func firstSentence(desc string) string {
 	d := oneLine(desc)
 	if i := strings.Index(d, ". "); i >= 0 {
@@ -442,7 +426,6 @@ func firstSentence(desc string) string {
 	return d
 }
 
-// importID is the id placeholder of the `tofu import <address> <id>` line of an import.sh: everything after the address.
 func importID(script string) string {
 	for _, l := range strings.Split(script, "\n") {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(l), "tofu import "); ok {
@@ -454,7 +437,6 @@ func importID(script string) string {
 	return ""
 }
 
-// The generated guide: its file in docs/guides, and the title and description of its front matter (the index lists them too).
 const (
 	secretsGuideFile        = "state-secrets-and-import.md"
 	secretsGuideTitle       = "State, secrets and import"

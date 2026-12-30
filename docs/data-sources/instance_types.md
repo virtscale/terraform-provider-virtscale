@@ -13,7 +13,7 @@ The public instance types, in the order the API lists them (by sort order, then 
 
 ```terraform
 data "virtscale_instance_types" "gro" {
-  region = "gro" # leave it out for every type
+  region = "gro"
 }
 
 output "instance_types" {

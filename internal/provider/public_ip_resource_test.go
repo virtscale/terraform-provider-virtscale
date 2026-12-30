@@ -1,10 +1,5 @@
 package provider
 
-// Acceptance tests for virtscale_public_ip and virtscale_images. They share
-// the TF_ACC harness defined in instance_resource_test.go (TestMain,
-// testAccProtoV6ProviderFactories, testAccPreCheck): only run with TF_ACC=1
-// and tofu on PATH.
-
 import (
 	"fmt"
 	"net/http"
@@ -50,10 +45,6 @@ func testAccCheckPublicIpDestroy(fake *fakeAPI) resource.TestCheckFunc {
 	}
 }
 
-// TestAccPublicIpResource_Lifecycle covers scenarios (1)-(4): allocate with
-// an instance_id -> associated with address set, remove instance_id ->
-// updated in place to allocated with instance_id null, ImportStateVerify,
-// then destroy leaving no public IP in the fake.
 func TestAccPublicIpResource_Lifecycle(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -80,10 +71,6 @@ func TestAccPublicIpResource_Lifecycle(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					resource.TestCheckResourceAttr("virtscale_public_ip.test", "state", "allocated"),
 					resource.TestCheckNoResourceAttr("virtscale_public_ip.test", "instance_id"),
-					// The refresh before this step read the vm while the address
-					// was attached: the associated public address is listed
-					// first in the instance's addresses, and private_ipv4 must
-					// stay the private_ip nonetheless.
 					resource.TestCheckResourceAttr("virtscale_instance.test", "private_ipv4", "10.128.3.11"),
 				),
 			},
@@ -97,8 +84,6 @@ func TestAccPublicIpResource_Lifecycle(t *testing.T) {
 	})
 }
 
-// TestAccPublicIpResource_QuotaExceeded covers scenario (5): a second
-// allocation while the first is still live fails with quota_exceeded.
 func TestAccPublicIpResource_QuotaExceeded(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -126,10 +111,6 @@ resource "virtscale_public_ip" "second" {
 	})
 }
 
-// TestAccPublicIpResource_AssociateFailsFast covers Finding 2: associating
-// with an instance whose name starts "ipfail-" drives the fake's public IP
-// to state error, and the associate wait must fail immediately with the
-// API's own error field rather than polling out the full timeout.
 func TestAccPublicIpResource_AssociateFailsFast(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -163,24 +144,6 @@ resource "virtscale_public_ip" "test" {
 	})
 }
 
-// TestAccPublicIpResource_DisassociateFailsFast covers Finding N2:
-// disassociating an instance whose name starts "ipdisfail-" drives the
-// fake's public IP to state error, and the disassociate wait must fail
-// immediately with the API's own error field rather than polling out the
-// full timeout. This mirrors TestAccPublicIpResource_AssociateFailsFast, but
-// exercises Update's disassociate path (triggered here by clearing
-// instance_id) instead of Create's associate path -- disassociate's
-// fail-fast handling was already in place (Finding 2), it simply had no fake
-// affordance or test driving it into state error at all.
-//
-// Step 3 is an explicit destroy step, not left to the suite's own implicit
-// post-test cleanup: once step 2's disassociate call has genuinely put the
-// fake's public IP into state error, Delete's own guard
-// (`state.State == "associated"`) is false, so destroy releases directly
-// without re-attempting the doomed disassociate -- proving Finding N2's fix
-// doesn't leave the resource permanently stuck. Without a real destroy
-// exercising that path here, a regression that made Delete retry
-// unconditionally would go uncaught.
 func TestAccPublicIpResource_DisassociateFailsFast(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -241,12 +204,6 @@ resource "virtscale_public_ip" "test" {
 	})
 }
 
-// TestAccPublicIpResource_DisassociateBeforeRelease covers Finding 3:
-// destroying a virtscale_public_ip that is still associated -- with no
-// intervening step that clears instance_id -- must disassociate before it
-// releases. Asserted against the fake's own recorded call sequence, not just
-// against the final released state, so a regression in the guard (e.g.
-// deleting it) is caught even though the end state looks identical.
 func TestAccPublicIpResource_DisassociateBeforeRelease(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var ipID string
@@ -288,8 +245,6 @@ data "virtscale_images" "test" {
 `
 }
 
-// TestAccImagesDataSource covers scenario (6): the data source returns the
-// fake's two gro images, sorted by name.
 func TestAccImagesDataSource(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -312,10 +267,6 @@ func TestAccImagesDataSource(t *testing.T) {
 	})
 }
 
-// TestAccPublicIpResource_DestroyWhileAReleaseIsAlreadyRunning covers M3 for
-// public IPs: releasing an address that is already being released is 409
-// public_ip_not_releasable ("this public IP is releasing"). The release is
-// underway, so destroy waits for the address to go instead of failing.
 func TestAccPublicIpResource_DestroyWhileAReleaseIsAlreadyRunning(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetReleaseSteps(4)
@@ -355,11 +306,6 @@ resource "virtscale_public_ip" "test" {
 	})
 }
 
-// TestAccPublicIpResource_SurvivesALostReleaseResponse: the release (a DELETE,
-// safe to repeat) is processed but its answer is lost; the retry meets 409
-// public_ip_not_releasable because the address is already going, which destroy
-// takes as underway. The disassociate before it (an unkeyed POST) is not retried
-// and does not need to be.
 func TestAccPublicIpResource_SurvivesALostReleaseResponse(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetReleaseSteps(2)
@@ -384,10 +330,6 @@ func TestAccPublicIpResource_SurvivesALostReleaseResponse(t *testing.T) {
 	})
 }
 
-// TestAccPublicIpResource_AnUnkeyedAllocateIsNeverRepeated is the other side:
-// allocating an address has no Idempotency-Key, so when the API processed it
-// but the answer was lost, repeating it would take a second address. The client
-// does not; the error reaches the user, and exactly one address exists.
 func TestAccPublicIpResource_AnUnkeyedAllocateIsNeverRepeated(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetPublicIPQuota(5)
@@ -412,9 +354,6 @@ resource "virtscale_public_ip" "test" {
 	}
 }
 
-// TestAccPublicIpResource_KeyWithoutNetworkWriteIsToldSo: public IPs are edge.*
-// permissions, so compute:write alone cannot allocate one, and the message
-// names the scope that can.
 func TestAccPublicIpResource_KeyWithoutNetworkWriteIsToldSo(t *testing.T) {
 	fake := newFakeAPI(t, "write-key", testOrgID)
 	fake.AddKey("compute-only", "compute:write")
@@ -438,8 +377,6 @@ resource "virtscale_public_ip" "test" {
 	}
 }
 
-// --- 404s: only "this address is gone" is gone -------------------------------
-
 const testAccBareIpConfigBlock = `
 resource "virtscale_public_ip" "test" {
   region = "gro"
@@ -457,9 +394,6 @@ func testAccPublicIpIDFromState(dst *string) resource.TestCheckFunc {
 	}
 }
 
-// TestAccPublicIpResource_VanishedOutOfBand: an address released out of band is
-// absent from the API's list, which reads as the public_ip 404 of the shared
-// helper: Read drops it, and the next plan allocates one again.
 func TestAccPublicIpResource_VanishedOutOfBand(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := testAccProviderBlock(fake) + testAccBareIpConfigBlock
@@ -496,10 +430,6 @@ func TestAccPublicIpResource_VanishedOutOfBand(t *testing.T) {
 	})
 }
 
-// TestAccPublicIpResource_ReadErrorsThatAreNotTheAddressBeingGoneKeepTheResource:
-// the list that Read searches can fail with a 404 that is not about the address
-// (a mistyped endpoint, a proxy's page, the compute service); that is an error,
-// and the address stays in the state (V4 L4).
 func TestAccPublicIpResource_ReadErrorsThatAreNotTheAddressBeingGoneKeepTheResource(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := testAccProviderBlock(fake) + testAccBareIpConfigBlock
@@ -532,10 +462,6 @@ func TestAccPublicIpResource_ReadErrorsThatAreNotTheAddressBeingGoneKeepTheResou
 	})
 }
 
-// TestAccPublicIpResource_ReleaseDoesNotTakeAMistypedEndpointForAReleasedAddress:
-// the wait after the release ends when the address is absent from the list.
-// Reads that fail with an unknown route's 404 are an error: destroy fails and
-// the address stays tracked, instead of reporting a release nobody confirmed.
 func TestAccPublicIpResource_ReleaseDoesNotTakeAMistypedEndpointForAReleasedAddress(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	deleteSeen := false
@@ -565,9 +491,6 @@ func TestAccPublicIpResource_ReleaseDoesNotTakeAMistypedEndpointForAReleasedAddr
 	})
 }
 
-// TestAccPublicIpResource_AReleaseThatMeetsAConflictAndThenAnAbsentAddressIsDone:
-// the DELETE is answered 409 public_ip_not_releasable and the address is gone
-// when it is read back: it was being released already, so destroy is done.
 func TestAccPublicIpResource_AReleaseThatMeetsAConflictAndThenAnAbsentAddressIsDone(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var id string

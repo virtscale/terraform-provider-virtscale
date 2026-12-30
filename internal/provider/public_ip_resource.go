@@ -17,33 +17,24 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/client"
 )
 
-// Ensure PublicIpResource satisfies the expected resource interfaces.
 var (
 	_ resource.Resource                = &PublicIpResource{}
 	_ resource.ResourceWithConfigure   = &PublicIpResource{}
 	_ resource.ResourceWithImportState = &PublicIpResource{}
 )
 
-// publicIpTimeout bounds every wait (allocate, associate, disassociate,
-// release) this resource performs.
 const publicIpTimeout = 10 * time.Minute
 
-// errPublicIpFailed is the sentinel WaitPublicIp's done callback returns
-// when the observed public IP reaches state "error" during allocation.
 var errPublicIpFailed = errors.New("public ip entered error state")
 
-// PublicIpResource implements the virtscale_public_ip resource.
 type PublicIpResource struct {
 	client *client.Client
 }
 
-// NewPublicIpResource is the resource.Resource factory registered by the
-// provider.
 func NewPublicIpResource() resource.Resource {
 	return &PublicIpResource{}
 }
 
-// publicIpResourceModel mirrors the virtscale_public_ip schema.
 type publicIpResourceModel struct {
 	ID         types.String `tfsdk:"id"`
 	Region     types.String `tfsdk:"region"`
@@ -52,13 +43,10 @@ type publicIpResourceModel struct {
 	State      types.String `tfsdk:"state"`
 }
 
-// Metadata sets the resource's type name to <provider type name>_public_ip.
 func (r *PublicIpResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_public_ip"
 }
 
-// Schema declares the virtscale_public_ip attributes. Only region forces
-// replacement; instance_id associates or disassociates the IP in place.
 func (r *PublicIpResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A VirtScale public IP address. By default a customer organization may hold one public IP per region (its quota decides).",
@@ -97,7 +85,6 @@ func (r *PublicIpResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	}
 }
 
-// Configure receives the shared *client.Client the provider built.
 func (r *PublicIpResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
@@ -114,8 +101,6 @@ func (r *PublicIpResource) Configure(_ context.Context, req resource.ConfigureRe
 	r.client = c
 }
 
-// Create allocates the public IP and waits for it to become allocated, then
-// associates it with instance_id (when set) and waits for that to converge.
 func (r *PublicIpResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan publicIpResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -129,9 +114,6 @@ func (r *PublicIpResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	// Persist what we know right away: if the wait below fails, destroy
-	// still has an id to work with. instance_id is left as configured; it
-	// only becomes true once association (if any) below succeeds.
 	applyPublicIpStatusToModel(&plan, ip)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
@@ -189,8 +171,6 @@ func (r *PublicIpResource) Create(ctx context.Context, req resource.CreateReques
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Read refreshes state from the API. Only the 404 that says the public IP is
-// gone removes the resource from state; any other 404 is an error.
 func (r *PublicIpResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state publicIpResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -212,8 +192,6 @@ func (r *PublicIpResource) Read(ctx context.Context, req resource.ReadRequest, r
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update reacts only to an instance_id change: disassociating the prior
-// association (if any) and associating the new one (if set).
 func (r *PublicIpResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan publicIpResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -255,8 +233,6 @@ func (r *PublicIpResource) Update(ctx context.Context, req resource.UpdateReques
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete disassociates the public IP first when associated, releases it,
-// then waits for it to disappear (404).
 func (r *PublicIpResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state publicIpResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -288,12 +264,6 @@ func (r *PublicIpResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 }
 
-// releaseAlreadyUnderway is removalAlreadyUnderway for a public IP. A release
-// is accepted from allocated, associated or error; from releasing it is 409
-// public_ip_not_releasable. That 409 means "already being released" only when
-// reading the address back shows it gone or releasing; any other 409 (an
-// address still pending, associating or disassociating) is a real refusal and
-// is returned as it came.
 func (r *PublicIpResource) releaseAlreadyUnderway(ctx context.Context, id string, err error) bool {
 	var apiErr *client.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
@@ -306,14 +276,10 @@ func (r *PublicIpResource) releaseAlreadyUnderway(ctx context.Context, id string
 	return getErr == nil && ip.State == "releasing"
 }
 
-// ImportState imports by id, passthrough.
 func (r *PublicIpResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }
 
-// associate sends AssociatePublicIp and waits for state "associated",
-// failing fast -- same message style as Create's allocate-wait -- if the API
-// reports state "error" instead of polling out the full timeout.
 func (r *PublicIpResource) associate(ctx context.Context, id, vmID string) (*client.PublicIp, error) {
 	if _, _, err := r.client.AssociatePublicIp(ctx, id, vmID); err != nil {
 		return nil, errors.New(apiErrorDetail(err))
@@ -341,9 +307,6 @@ func (r *PublicIpResource) associate(ctx context.Context, id, vmID string) (*cli
 	return final, waitErr
 }
 
-// disassociate sends DisassociatePublicIp and waits for state "allocated",
-// failing fast -- same message style as Create's allocate-wait -- if the API
-// reports state "error" instead of polling out the full timeout.
 func (r *PublicIpResource) disassociate(ctx context.Context, id string) (*client.PublicIp, error) {
 	if _, _, err := r.client.DisassociatePublicIp(ctx, id); err != nil {
 		return nil, errors.New(apiErrorDetail(err))
@@ -371,10 +334,6 @@ func (r *PublicIpResource) disassociate(ctx context.Context, id string) (*client
 	return final, waitErr
 }
 
-// applyPublicIpStatusToModel copies id/region/address/state from ip into
-// model, leaving instance_id untouched. Used mid-Create, before an
-// association (if any) has been attempted, so the user's desired instance_id
-// is never clobbered with the not-yet-true value observed from the API.
 func applyPublicIpStatusToModel(model *publicIpResourceModel, ip *client.PublicIp) {
 	model.ID = types.StringValue(ip.ID)
 	model.Region = types.StringValue(ip.RegionID)
@@ -387,9 +346,6 @@ func applyPublicIpStatusToModel(model *publicIpResourceModel, ip *client.PublicI
 	}
 }
 
-// applyPublicIpToModel is applyPublicIpStatusToModel plus instance_id, set
-// from vm_id (null when none). Used once the observed public IP fully
-// reflects the desired association state.
 func applyPublicIpToModel(model *publicIpResourceModel, ip *client.PublicIp) {
 	applyPublicIpStatusToModel(model, ip)
 

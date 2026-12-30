@@ -15,13 +15,10 @@ var (
 	_ datasource.DataSourceWithConfigure = &ComputeLimitsDataSource{}
 )
 
-// ComputeLimitsDataSource implements the virtscale_compute_limits data source: the size grid of an instance
-// (GET compute/limits).
 type ComputeLimitsDataSource struct {
 	clientDataSource
 }
 
-// NewComputeLimitsDataSource is the datasource.DataSource factory registered by the provider.
 func NewComputeLimitsDataSource() datasource.DataSource {
 	return &ComputeLimitsDataSource{}
 }
@@ -39,12 +36,10 @@ type rangeModel struct {
 	Step int64 `tfsdk:"step"`
 }
 
-// Metadata sets the data source's type name to <provider type name>_compute_limits.
 func (d *ComputeLimitsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_compute_limits"
 }
 
-// Schema declares the virtscale_compute_limits attributes; all of them are computed.
 func (d *ComputeLimitsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	rng := func(desc string) schema.SingleNestedAttribute {
 		num := func(desc string) schema.Int64Attribute {
@@ -69,7 +64,6 @@ func (d *ComputeLimitsDataSource) Schema(_ context.Context, _ datasource.SchemaR
 	}
 }
 
-// Read asks for the grid.
 func (d *ComputeLimitsDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	l, err := d.client.GetComputeLimits(ctx)
 	if err != nil {

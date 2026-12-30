@@ -17,12 +17,10 @@ var (
 	_ datasource.DataSourceWithConfigure = &ProjectDataSource{}
 )
 
-// ProjectDataSource implements the virtscale_project data source: a project by name, or the default one.
 type ProjectDataSource struct {
 	clientDataSource
 }
 
-// NewProjectDataSource is the datasource.DataSource factory registered by the provider.
 func NewProjectDataSource() datasource.DataSource {
 	return &ProjectDataSource{}
 }
@@ -37,12 +35,10 @@ type projectDataSourceModel struct {
 	CreatedAt   types.String `tfsdk:"created_at"`
 }
 
-// Metadata sets the data source's type name to <provider type name>_project.
 func (d *ProjectDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_project"
 }
 
-// Schema declares the virtscale_project data source.
 func (d *ProjectDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	str := func(desc string) schema.StringAttribute {
 		return schema.StringAttribute{Computed: true, Description: desc}
@@ -61,7 +57,6 @@ func (d *ProjectDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 	}
 }
 
-// Read lists the projects and picks one.
 func (d *ProjectDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var m projectDataSourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)

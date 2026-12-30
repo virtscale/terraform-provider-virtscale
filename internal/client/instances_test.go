@@ -15,14 +15,8 @@ import (
 	"time"
 )
 
-// hostnamePtr is the *string the hostname requests carry.
 func hostnamePtr(s string) *string { return &s }
 
-// --- routes: the instances resource, never the old vms route ---------------
-
-// The customer API names the resource "instances" (/compute/instances). The
-// old /compute/vms path is gone: every call must go to the new route, so a
-// stale path shows up here instead of as a 404 in the field.
 func TestVmRoutes_UseComputeInstances(t *testing.T) {
 	c, sc, _ := newScriptedClient(t,
 		jsonStep(http.StatusAccepted, testVmAcceptedJSON),
@@ -64,11 +58,6 @@ func TestVmRoutes_UseComputeInstances(t *testing.T) {
 	}
 }
 
-// --- the decoded instance ------------------------------------------------
-
-// The instance carries the provider-neutral fields; a missing optional one is
-// a nil pointer rather than an empty string, so "no hostname" stays different
-// from "the empty hostname".
 func TestVm_DecodesTheNewFields(t *testing.T) {
 	c, _, _ := newScriptedClient(t,
 		jsonStep(http.StatusOK, testVmJSON),
@@ -113,9 +102,6 @@ func TestVm_DecodesTheNewFields(t *testing.T) {
 	}
 }
 
-// observed_status and observed_addresses are deprecated: the API still sends
-// them, but nothing in Vm may read them. The decoys in testVmJSON make a field
-// that still does visible in %+v.
 func TestVm_DoesNotReadTheDeprecatedObservedFields(t *testing.T) {
 	typ := reflect.TypeOf(Vm{})
 	for i := 0; i < typ.NumField(); i++ {
@@ -140,8 +126,6 @@ func TestVm_DoesNotReadTheDeprecatedObservedFields(t *testing.T) {
 	}
 }
 
-// A create has no hostname unless the caller sets one: the body omits the key
-// rather than sending "" or null, which the API would take for a value.
 func TestCreateVm_SendsTheHostnameOnlyWhenSet(t *testing.T) {
 	var body map[string]any
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -169,11 +153,6 @@ func TestCreateVm_SendsTheHostnameOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// --- UpdateVmHostname: the request ---------------------------------------
-
-// The PATCH names the instance and sends exactly {"hostname": ...}; the
-// precondition travels as If-Match, the generation in double quotes, and the
-// idempotency key only when there is one.
 func TestUpdateVmHostname_SendsPatchWithIfMatchAndKey(t *testing.T) {
 	type sent struct {
 		method, path, ifMatch, idempotencyKey, contentType, authorization, body string
@@ -243,10 +222,6 @@ func TestUpdateVmHostname_SendsPatchWithIfMatchAndKey(t *testing.T) {
 	}
 }
 
-// --- UpdateVmHostname: the refusals --------------------------------------
-
-// The API's refusals are decisions about the request: repeated once, kept
-// word for word, and nothing may have been applied.
 func TestUpdateVmHostname_RefusalsKeepTheAPIsWordsAndAreNotRetried(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -277,17 +252,10 @@ func TestUpdateVmHostname_RefusalsKeepTheAPIsWordsAndAreNotRetried(t *testing.T)
 	}
 }
 
-// --- UpdateVmHostname: retries -------------------------------------------
-
-// patchAttempt is one send of the hostname PATCH, as the server saw it.
 type patchAttempt struct {
 	method, path, body, ifMatch, key string
 }
 
-// A keyed PATCH is repeated on what may have been applied (a gateway error, a
-// lost connection) and on a 429; every attempt carries the same body, If-Match
-// and key, so the API replays the first answer instead of applying the change
-// twice.
 func TestUpdateVmHostname_AKeyedRequestIsRepeatedWithTheSameBodyIfMatchAndKey(t *testing.T) {
 	var mu sync.Mutex
 	var attempts []patchAttempt
@@ -347,9 +315,6 @@ func TestUpdateVmHostname_AKeyedRequestIsRepeatedWithTheSameBodyIfMatchAndKey(t 
 	}
 }
 
-// Without a key the PATCH cannot be repeated after a gateway error: the client
-// cannot know whether the change ran, and sends exactly one request. A 429 was
-// refused before it ran, so that one is retried for every method.
 func TestUpdateVmHostname_AnUnkeyedRequestIsNotRepeatedAfterAGatewayError(t *testing.T) {
 	c, sc, _ := newScriptedClient(t, htmlStep(http.StatusBadGateway), jsonStep(http.StatusOK, testVmJSON))
 
@@ -380,16 +345,9 @@ func TestUpdateVmHostname_AnUnkeyedRequestIsNotRepeatedAfterAGatewayError(t *tes
 	}
 }
 
-// hostnameHint is what a keyed PATCH that gave up on an answer that leaves
-// open that it was applied says instead of the create hint. The sentence is
-// pinned here, apart from the client's own, so a different wording fails.
 const hostnameHint = "the first request may still have been applied: " +
 	"run another plan to see the current state"
 
-// A keyed PATCH that gives up on a gateway error or a lost connection says the
-// first request may still have been applied, and where to look. It must not
-// borrow the create hint: nothing was created, so tofu import would send the
-// user looking for a resource that does not exist.
 func TestUpdateVmHostname_RecoveryHint(t *testing.T) {
 	call := func(c *Client) error {
 		_, err := c.UpdateVmHostname(context.Background(), "vm-1", 3, hostnamePtr("web.example.com"), "key-1")
@@ -420,18 +378,12 @@ func TestUpdateVmHostname_RecoveryHint(t *testing.T) {
 			if strings.Contains(msg, "tofu import") || strings.Contains(msg, "may still have created") {
 				t.Errorf("the message carries the create hint:\n%s", msg)
 			}
-			// A transport error is not an *APIError, so only the message can
-			// say it may have been applied; an API error says it in the field.
 			if apiErr := (*APIError)(nil); errors.As(err, &apiErr) && !apiErr.MayHaveBeenApplied {
 				t.Errorf("MayHaveBeenApplied = false, want true: the first request may still have been applied")
 			}
 		})
 	}
 
-	// The other outcomes leave nothing open: the request was refused before it
-	// ran (429), the feature is off (503 not_ready), or the API decided against
-	// it (409 hostname_taken, 412 generation_mismatch, and the 502 of an
-	// unkeyed PATCH the client never repeats).
 	for _, tc := range []struct {
 		name      string
 		key       string

@@ -25,35 +25,19 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/contract"
 )
 
-// fakeAPI is an in-process httptest fake of the VirtScale customer API
-// (s3-control-plane 94f5021f, plus the SSH-key keystore of the TF7 plan §4),
-// scoped to the compute surface the provider needs: VMs, public IPs, SSH keys
-// and the image catalogue.
-//
-// It deliberately does NOT reuse internal/client's types. Its wire structs
-// below are transcribed from the deployed OpenAPI spec, so a wrong JSON tag in
-// the client shows up as a failing test instead of being mirrored on the way
-// out. docs/verification/terraform-provider-virtscale/04-contract-94f5021f.md
-// lists, behaviour by behaviour, what is emulated and from which handler. The
-// keystore routes follow docs/plans/terraform-tf7-ssh-keys.md §4 (the s3cp
-// branch tf7/ssh-keys is not merged yet), and parse and fingerprint keys with
-// code of their own, not the provider's.
 type fakeAPI struct {
 	apiKey string
 	org    string
 	srv    *httptest.Server
 
-	// ps is the projects and VPCs (fakeapi_projects_test.go), fws the firewalls (fakeapi_firewall_test.go).
 	ps  projectState
 	fws firewallState
 	s3s s3State
 
-	// contract checks every exchange with the provider's client against customer-v1.json (internal/contract);
-	// a mismatch fails t.
 	contract *contract.Spec
 	t        *testing.T
 	keyMetas map[string]keyMeta
-	checked  int // exchanges of the provider's client that were checked against the contract
+	checked  int
 
 	mu          sync.Mutex
 	vms         map[string]*fakeVm
@@ -64,87 +48,51 @@ type fakeAPI struct {
 	opSeq       int
 	reqSeq      int
 
-	// idem is the Idempotency-Key store of the VM create (db/idempotency.py):
-	// same key and same body replays the stored response.
 	idem         map[string]*idemRecord
 	idemKeysSeen []string
 
-	// keys maps an API key to the scopes it was issued; sourceDenied makes
-	// every authenticated request fail the key's allowed_cidrs check.
 	keys         map[string][]string
 	sourceDenied bool
 
-	// faults are injected failures, served in order of registration.
 	faults       []*fakeFault
 	faultsServed int
 
 	publicIPs        map[string]*fakePublicIP
 	pubIPCreateCount int
 	pubIPNextOctet   int
-	// publicIPQuota is QuotaProfile.public_ips: 1 for customer-default,
-	// negative for unlimited.
-	publicIPQuota int
+	publicIPQuota    int
 
-	// Pacing: how many reads a delete stays in "deleting", and how many list
-	// reads still show a release as "releasing".
 	deleteSteps  int
 	releaseSteps int
 
-	// callSeq records, per public IP id, the order "disassociate"/"release"
-	// calls were observed -- used to assert Delete disassociates before it
-	// releases.
 	callSeq map[string][]string
 
-	// The SSH-key keystore (TF7 plan §4). sshKeysOff is
-	// S3CP_COMPUTE_SSH_KEYS_ENABLED=false: importing a key, and creating a VM
-	// with a non-empty ssh_keys, answer 503 not_ready. sshKeyQuota is
-	// QuotaProfile.ssh_keys (20 for customer-default, negative: unlimited).
 	sshKeys         map[string]*wireSshKeyOut
 	sshKeySeq       int
 	sshKeysOff      bool
 	sshKeyQuota     int
 	sshIdemKeysSeen []string
 
-	// inProgressLeft is how many repeats of an already-claimed Idempotency-Key
-	// still answer 409 idempotency_in_progress before the stored replay: the
-	// duplicate lost the insert race while the first request is still inside
-	// its transaction (db/idempotency.py claim()).
 	inProgressLeft int
 
-	// internalOrg lets a create ask for workload_type infra (an organization of kind internal); userDataOff is
-	// S3CP_COMPUTE_USER_DATA_ENABLED=false (a create with user_data is 503 not_ready); resizeOff is
-	// S3CP_COMPUTE_VM_RESIZE_ENABLED=false for a customer organization (a resize is 503 not_ready); resizeFail makes
-	// the next resizes end failed with that detail, the instance back at its old size.
 	internalOrg, userDataOff, resizeOff bool
 	resizeFail                          string
-	// userDataSent is the user_data string of each create, as it arrived (the API keeps only its presence),
-	// ops the operations of the resizes, bodies the bodies of the requests of one route, in order.
-	userDataSent map[string]string
-	ops          map[string]*wireOperationRef
-	bodies       map[string][]string
+	userDataSent                        map[string]string
+	ops                                 map[string]*wireOperationRef
+	bodies                              map[string][]string
 
-	// calls records "METHOD route" for every request that reached a route.
-	calls []string
-	// requestedPaths records the URL path of every request that arrived at
-	// handle(), unknown routes and requests an injected fault answered included.
+	calls          []string
 	requestedPaths []string
-	// patchCalls records every PATCH that reached the instance route, as it
-	// arrived and before any gate.
-	patchCalls []patchCall
+	patchCalls     []patchCall
 }
 
-// patchCall is one PATCH that reached compute/instances/{vm_id}: the headers it
-// carried and the body it sent, recorded before any gate runs.
 type patchCall struct{ ID, IfMatch, IdempotencyKey, Body string }
-
-// --- wire types (customer-v1.json) ---------------------------------------
 
 type wireImageRef struct {
 	ImageID string `json:"image_id"`
 	Name    string `json:"name"`
 }
 
-// wireHostKeyOut is HostKeyOut: one pinned SSH host key, as a fingerprint only.
 type wireHostKeyOut struct {
 	KeyType           string    `json:"key_type"`
 	FingerprintSHA256 string    `json:"fingerprint_sha256"`
@@ -189,7 +137,6 @@ type wireVmOut struct {
 	UpdatedAt         time.Time                 `json:"updated_at"`
 }
 
-// wireNetworkInterfaceOut is NetworkInterfaceOut: one interface's settings as the create asked for them.
 type wireNetworkInterfaceOut struct {
 	PrivateIP           *string  `json:"private_ip"`
 	MACAddress          *string  `json:"mac_address"`
@@ -197,7 +144,6 @@ type wireNetworkInterfaceOut struct {
 	SourceDestCheck     bool     `json:"source_dest_check"`
 }
 
-// wireActionAvailability is ActionAvailabilityOut: whether one action can be asked of the VM right now.
 type wireActionAvailability struct {
 	Action    string  `json:"action"`
 	Available bool    `json:"available"`
@@ -205,8 +151,6 @@ type wireActionAvailability struct {
 	Reason    *string `json:"reason"`
 }
 
-// MarshalJSON adds available_actions, which VmOut requires: one entry per action of the vocabulary, available when
-// allowed_actions lists it and refused by policy otherwise.
 func (v wireVmOut) MarshalJSON() ([]byte, error) {
 	type plain wireVmOut
 	out := struct {
@@ -228,8 +172,6 @@ func (v wireVmOut) MarshalJSON() ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// withHostKeysDefaults fills VmOut's host-key fields the way the platform answers for an instance whose keys it
-// never pinned: state unknown, no keys (the fake reads no console).
 func withHostKeysDefaults(v *wireVmOut) {
 	v.HostKeysState = "unknown"
 	v.HostKeys = []wireHostKeyOut{}
@@ -269,8 +211,6 @@ type wireImageOut struct {
 	DiskFormat *string `json:"disk_format"`
 }
 
-// wireSshKeyOut is SshKeyOut (TF7 plan §4): the key as the keystore holds it,
-// public_key in canonical form "<type> <base64>" with the comment dropped.
 type wireSshKeyOut struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
@@ -290,25 +230,15 @@ type wireFieldError struct {
 	Message string `json:"message"`
 }
 
-// fakeVm is one VM row: what the API shows, plus what only the control plane
-// knows.
 type fakeVm struct {
 	wireVmOut
 
-	// inFlight is true while an operation (the create, then a delete) is
-	// converging the row: uq_operations_one_in_flight allows one per resource.
-	inFlight bool
-	// deletedAt is the soft-delete tombstone the executor writes together with
-	// state=deleted; a row carrying it reads as absent.
-	deletedAt *time.Time
-	// deletingLeft counts the reads the vm still stays in state deleting.
+	inFlight     bool
+	deletedAt    *time.Time
 	deletingLeft int
-	// resize is the resize the executor is carrying out, nil when none runs.
-	resize *fakeResize
+	resize       *fakeResize
 }
 
-// fakeResize is one accepted resize: the target shape, the operation that converges it, and the state the vm returns
-// to (a running vm comes back running, a stopped one stopped).
 type fakeResize struct {
 	vcpus, memoryMB int
 	op              *wireOperationRef
@@ -316,16 +246,13 @@ type fakeResize struct {
 	fail            string
 }
 
-// fakeFault is one injected failure.
 type fakeFault struct {
 	match     func(*http.Request) bool
 	respond   func(*reqCtx)
-	after     bool // process the request first, then replace the answer
+	after     bool
 	remaining int
 }
 
-// idemRecord is one stored Idempotency-Key answer. location is the create's
-// Location header; etag is the PATCH answer's ETag (the create leaves it empty).
 type idemRecord struct {
 	payloadHash string
 	status      int
@@ -334,15 +261,12 @@ type idemRecord struct {
 	etag        string
 }
 
-// fakePublicIP is one public IP row.
 type fakePublicIP struct {
 	wirePublicIpOut
 
-	// releasingLeft counts the list reads that still show the row releasing.
 	releasingLeft int
 }
 
-// allVmActions is VmOut.allowed_actions for a VM in an ordinary region.
 var allVmActions = []string{
 	"start", "stop", "reboot", "console", "resize", "rebuild", "rescue", "unrescue",
 	"delete", "firewall", "public_ip", "protection",
@@ -350,14 +274,10 @@ var allVmActions = []string{
 
 var anyUUIDRE = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// fakeUUID is a deterministic, valid version-4 UUID: kind 1 vms, 2 public IPs,
-// 3 operations.
 func fakeUUID(kind, n int) string {
 	return fmt.Sprintf("00000000-0000-4%03x-8000-%012x", kind, n)
 }
 
-// newFakeAPI starts a fake API server scoped to apiKey/org and registers its
-// shutdown with t.Cleanup. org must be a UUID, as it is on the real API.
 func newFakeAPI(t *testing.T, apiKey, org string) *fakeAPI {
 	t.Helper()
 
@@ -390,7 +310,6 @@ func newFakeAPI(t *testing.T, apiKey, org string) *fakeAPI {
 	return f
 }
 
-// capture records the status and body a handler writes, and passes them on.
 type capture struct {
 	http.ResponseWriter
 	status int
@@ -412,8 +331,6 @@ func (c *capture) Write(p []byte) (int, error) {
 	return c.ResponseWriter.Write(p)
 }
 
-// serveChecked serves rc and, for a request the provider's client made (the fake's own tests send others, some
-// deliberately wrong), checks the exchange against the contract.
 func (f *fakeAPI) serveChecked(rc *reqCtx) {
 	if !strings.HasPrefix(rc.r.UserAgent(), "terraform-provider-virtscale/") {
 		f.serve(rc)
@@ -432,37 +349,28 @@ func (f *fakeAPI) serveChecked(rc *reqCtx) {
 	f.mu.Unlock()
 }
 
-// ContractChecked is how many exchanges of the provider's client the fake has checked against the contract.
 func (f *fakeAPI) ContractChecked() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.checked
 }
 
-// URL returns the fake server's base URL, suitable for the provider's
-// endpoint attribute.
 func (f *fakeAPI) URL() string {
 	return f.srv.URL
 }
 
-// CreateCount reports how many creates the fake has accepted.
 func (f *fakeAPI) CreateCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.createCount
 }
 
-// LastIdempotencyKey reports the Idempotency-Key header recorded on the most
-// recent create.
 func (f *fakeAPI) LastIdempotencyKey() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lastIdemKey
 }
 
-// VmState reports the current state of vm id, and whether it exists at all
-// (it is never actually removed from the store -- a deleted vm is retained
-// with state "deleted" so callers can observe it).
 func (f *fakeAPI) VmState(id string) (state string, ok bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -473,17 +381,12 @@ func (f *fakeAPI) VmState(id string) (state string, ok bool) {
 	return vm.State, true
 }
 
-// PublicIPCount reports how many public IPs are currently tracked by the
-// fake. A released public IP is removed entirely (unlike a deleted vm), so
-// this reaching 0 is the destroy signal for public IP tests.
 func (f *fakeAPI) PublicIPCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.publicIPs)
 }
 
-// CallSequence reports, in call order, which of "disassociate"/"release"
-// the fake observed for public ip id.
 func (f *fakeAPI) CallSequence(id string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -492,62 +395,48 @@ func (f *fakeAPI) CallSequence(id string) []string {
 	return out
 }
 
-// SetPublicIPQuota sets the per-region public IP ceiling (negative: unlimited).
 func (f *fakeAPI) SetPublicIPQuota(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.publicIPQuota = n
 }
 
-// AddKey registers another API key with the given scopes. The fake's own
-// apiKey holds compute:write and network:write, which is what the provider
-// needs for every resource it has (README, "API key scopes").
 func (f *fakeAPI) AddKey(key string, scopes ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys[key] = append([]string(nil), scopes...)
 }
 
-// DenySourceAddress makes every authenticated request answer 403
-// source_address_not_allowed, as a key whose allowed_cidrs exclude the caller.
 func (f *fakeAPI) DenySourceAddress() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sourceDenied = true
 }
 
-// FailNext answers the next n requests matching match with respond, without
-// processing them (a proxy or rate limiter in front of the API).
 func (f *fakeAPI) FailNext(n int, match func(*http.Request) bool, respond func(*reqCtx)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.faults = append(f.faults, &fakeFault{match: match, respond: respond, remaining: n})
 }
 
-// FailNextAfterHandling processes the next n requests matching match and then
-// answers with respond instead: the response was lost.
 func (f *fakeAPI) FailNextAfterHandling(n int, match func(*http.Request) bool, respond func(*reqCtx)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.faults = append(f.faults, &fakeFault{match: match, respond: respond, after: true, remaining: n})
 }
 
-// FaultsServed reports how many injected failures have been served.
 func (f *fakeAPI) FaultsServed() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.faultsServed
 }
 
-// IdempotencyKeys lists the Idempotency-Key of every create that reached the API.
 func (f *fakeAPI) IdempotencyKeys() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.idemKeysSeen...)
 }
 
-// takeFault returns the first registered fault matching r that has failures
-// left, consuming one.
 func (f *fakeAPI) takeFault(r *http.Request) *fakeFault {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -561,16 +450,12 @@ func (f *fakeAPI) takeFault(r *http.Request) *fakeFault {
 	return nil
 }
 
-// ClearFaults forgets every injected failure, served or not.
 func (f *fakeAPI) ClearFaults() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.faults = nil
 }
 
-// SSHKeyNames reports the key names the API recorded for vm id
-// (VmOut.ssh_key_names): a launch-time snapshot, so deleting a key from the
-// keystore later does not change it.
 func (f *fakeAPI) SSHKeyNames(id string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -581,7 +466,6 @@ func (f *fakeAPI) SSHKeyNames(id string) []string {
 	return append([]string(nil), vm.SSHKeyNames...)
 }
 
-// VmIDByName returns the id of the live vm called name, or "" when there is none.
 func (f *fakeAPI) VmIDByName(name string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -593,8 +477,6 @@ func (f *fakeAPI) VmIDByName(name string) string {
 	return ""
 }
 
-// SetSSHKeyNames overwrites VmOut.ssh_key_names of vm id, as a deployment that
-// reports the names in another order would.
 func (f *fakeAPI) SetSSHKeyNames(id string, names ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -603,32 +485,24 @@ func (f *fakeAPI) SetSSHKeyNames(id string, names ...string) {
 	}
 }
 
-// SetSSHKeysOn switches the keystore on or off (S3CP_COMPUTE_SSH_KEYS_ENABLED).
-// It is on by default; while it is off, importing a key and creating a VM with
-// a non-empty ssh_keys answer 503 not_ready, and reading or deleting keys is
-// still served.
 func (f *fakeAPI) SetSSHKeysOn(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sshKeysOff = !on
 }
 
-// SetSSHKeyQuota sets the per-organization ceiling on keys (negative:
-// unlimited). The default is 20, customer-default's.
 func (f *fakeAPI) SetSSHKeyQuota(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sshKeyQuota = n
 }
 
-// SSHKeyCount reports how many keys the keystore holds.
 func (f *fakeAPI) SSHKeyCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.sshKeys)
 }
 
-// SSHKey returns a copy of key id, and whether the keystore holds it.
 func (f *fakeAPI) SSHKey(id string) (wireSshKeyOut, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -639,7 +513,6 @@ func (f *fakeAPI) SSHKey(id string) (wireSshKeyOut, bool) {
 	return *k, true
 }
 
-// SSHKeyID returns the id of the key called name, or "" when there is none.
 func (f *fakeAPI) SSHKeyID(name string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -651,40 +524,30 @@ func (f *fakeAPI) SSHKeyID(name string) string {
 	return ""
 }
 
-// VanishSSHKey removes key id, as a deletion out of band.
 func (f *fakeAPI) VanishSSHKey(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.sshKeys, id)
 }
 
-// SSHKeyIdempotencyKeys lists the Idempotency-Key of every key import that
-// reached the API.
 func (f *fakeAPI) SSHKeyIdempotencyKeys() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.sshIdemKeysSeen...)
 }
 
-// InProgressFor makes the next n repeats of an already-claimed Idempotency-Key
-// (on the VM create or on the key import) answer 409 idempotency_in_progress
-// before the stored replay: the first request is still inside its transaction.
 func (f *fakeAPI) InProgressFor(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.inProgressLeft = n
 }
 
-// Calls lists "METHOD route" of every request that reached a route, in order,
-// whatever its outcome (a request answered by an injected fault before it
-// reached the fake is not listed).
 func (f *fakeAPI) Calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.calls...)
 }
 
-// CallsSince lists the calls recorded after the first n.
 func (f *fakeAPI) CallsSince(n int) []string {
 	calls := f.Calls()
 	if n >= len(calls) {
@@ -693,7 +556,6 @@ func (f *fakeAPI) CallsSince(n int) []string {
 	return calls[n:]
 }
 
-// CallCount counts the recorded calls of route ("POST compute/ssh-keys").
 func (f *fakeAPI) CallCount(route string) int {
 	n := 0
 	for _, c := range f.Calls() {
@@ -704,16 +566,12 @@ func (f *fakeAPI) CallCount(route string) int {
 	return n
 }
 
-// PatchCalls lists every PATCH that reached the instance route, in arrival
-// order, copied: it is recorded before any gate, so refused attempts are there
-// too.
 func (f *fakeAPI) PatchCalls() []patchCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]patchCall(nil), f.patchCalls...)
 }
 
-// Generation reports the generation of vm id, or 0 when there is none.
 func (f *fakeAPI) Generation(id string) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -723,7 +581,6 @@ func (f *fakeAPI) Generation(id string) int64 {
 	return 0
 }
 
-// Hostname reports the hostname of vm id, or "" when it is null or unknown.
 func (f *fakeAPI) Hostname(id string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -733,18 +590,12 @@ func (f *fakeAPI) Hostname(id string) string {
 	return ""
 }
 
-// RequestedPaths lists the URL path of every request that arrived at handle(),
-// in order, unknown routes and requests answered by an injected fault included.
 func (f *fakeAPI) RequestedPaths() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.requestedPaths...)
 }
 
-// SeedForeignInstance inserts a live vm owned by ANOTHER organization
-// (testOtherOrg) that holds hostname. It is not visible to f.org's routes and
-// never counts as a holder of hostname in f.org, so a create or patch in f.org
-// may still take it.
 func (f *fakeAPI) SeedForeignInstance(hostname string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -778,8 +629,6 @@ func (f *fakeAPI) SeedForeignInstance(hostname string) {
 	f.vms[id] = vm
 }
 
-// mutating filters calls down to those that can change something: anything
-// but a GET.
 func mutating(calls []string) []string {
 	var out []string
 	for _, c := range calls {
@@ -790,8 +639,6 @@ func mutating(calls []string) []string {
 	return out
 }
 
-// Protect switches deletion protection on or off for vm id (VmOut.protected).
-// While it is on a delete is 409 vm_protected, and allowed_actions drops delete.
 func (f *fakeAPI) Protect(id string, on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -800,7 +647,6 @@ func (f *fakeAPI) Protect(id string, on bool) {
 	}
 }
 
-// setProtected is vms.set_vm_protection's write: the flag, and allowed_actions without delete while it is on.
 func setProtected(vm *fakeVm, on bool) {
 	vm.Protected = on
 	vm.AllowedActions = nil
@@ -811,7 +657,6 @@ func setProtected(vm *fakeVm, on bool) {
 	}
 }
 
-// IsProtected reports VmOut.protected of vm id.
 func (f *fakeAPI) IsProtected(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -819,36 +664,30 @@ func (f *fakeAPI) IsProtected(id string) bool {
 	return ok && vm.Protected
 }
 
-// SetInternalOrg makes the organization one of kind internal: a create may ask for workload_type infra.
 func (f *fakeAPI) SetInternalOrg(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.internalOrg = on
 }
 
-// SetUserDataOff makes a create that carries user_data answer 503 not_ready, as a deployment with cloud-init off.
 func (f *fakeAPI) SetUserDataOff(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.userDataOff = on
 }
 
-// SetResizeOff makes a resize answer 503 not_ready, as a customer organization while resizing is switched off.
 func (f *fakeAPI) SetResizeOff(on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.resizeOff = on
 }
 
-// FailResizes makes every resize that is accepted from now on end failed with detail: the instance goes back to the
-// size and state it had. "" ends the failures.
 func (f *fakeAPI) FailResizes(detail string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.resizeFail = detail
 }
 
-// SetState sets the lifecycle state of vm id, for a test that needs an instance that was stopped through the API.
 func (f *fakeAPI) SetState(id, state string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -857,7 +696,6 @@ func (f *fakeAPI) SetState(id, state string) {
 	}
 }
 
-// UserDataSent is the user_data string the create of vm id carried, exactly as it arrived on the wire.
 func (f *fakeAPI) UserDataSent(id string) (string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -865,15 +703,12 @@ func (f *fakeAPI) UserDataSent(id string) (string, bool) {
 	return s, ok
 }
 
-// Bodies lists the request bodies of one route ("POST compute/instances/{vm_id}/resize"), in arrival order, for the
-// routes that record them (resize and protection).
 func (f *fakeAPI) Bodies(route string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.bodies[route]...)
 }
 
-// VmShape is the vcpus and memory_mb of vm id.
 func (f *fakeAPI) VmShape(id string) (vcpus, memoryMB int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -883,49 +718,36 @@ func (f *fakeAPI) VmShape(id string) (vcpus, memoryMB int) {
 	return 0, 0
 }
 
-// SetDeleteSteps makes a delete stay in state "deleting" for n reads before
-// the vm is gone (the default is one), so a test can act while it runs.
 func (f *fakeAPI) SetDeleteSteps(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteSteps = n
 }
 
-// SetReleaseSteps makes a release keep its row, in state "releasing", for n
-// list reads before it disappears (the default is zero: the first list drops it).
 func (f *fakeAPI) SetReleaseSteps(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.releaseSteps = n
 }
 
-// Vanish removes vm id from the store entirely, so the next GetVm returns a
-// genuine 404 -- unlike deleteVm, which retains the vm in state "deleted".
-// It simulates an out-of-band deletion.
 func (f *fakeAPI) Vanish(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.vms, id)
 }
 
-// VanishPublicIP removes public ip id from the store, as a release out of band:
-// the list no longer shows it, so the client's GetPublicIp finds it absent.
 func (f *fakeAPI) VanishPublicIP(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.publicIPs, id)
 }
 
-// --- request plumbing ------------------------------------------------------
-
-// reqCtx is one request in flight: it knows its own request id, which every
-// response (success or problem) carries, like the real API's X-Request-ID.
 type reqCtx struct {
 	f      *fakeAPI
 	w      http.ResponseWriter
 	r      *http.Request
 	rid    string
-	scopes []string // the authenticated key's scopes
+	scopes []string
 }
 
 func (f *fakeAPI) newReqCtx(w http.ResponseWriter, r *http.Request) *reqCtx {
@@ -936,7 +758,6 @@ func (f *fakeAPI) newReqCtx(w http.ResponseWriter, r *http.Request) *reqCtx {
 	return &reqCtx{f: f, w: w, r: r, rid: rid}
 }
 
-// json writes a success body. headers is a flat list of name/value pairs.
 func (rc *reqCtx) json(status int, v any, headers ...string) {
 	rc.w.Header().Set("Content-Type", "application/json")
 	rc.w.Header().Set("X-Request-ID", rc.rid)
@@ -947,7 +768,6 @@ func (rc *reqCtx) json(status int, v any, headers ...string) {
 	_ = json.NewEncoder(rc.w).Encode(v)
 }
 
-// raw writes an already-encoded success body (an idempotent replay).
 func (rc *reqCtx) raw(status int, body []byte, headers ...string) {
 	rc.w.Header().Set("Content-Type", "application/json")
 	rc.w.Header().Set("X-Request-ID", rc.rid)
@@ -960,9 +780,6 @@ func (rc *reqCtx) raw(status int, body []byte, headers ...string) {
 
 const problemTypeBase = "https://docs.virtscale.nl/s3/problems/"
 
-// problem writes an RFC 9457 problem+json response in the shape errors.py
-// renders: type, title, status, detail, instance, code, request_id and, when
-// there are any, errors[].
 func (rc *reqCtx) problem(status int, code, title, detail string, errs ...wireFieldError) {
 	body := map[string]any{
 		"type":       problemTypeBase + code,
@@ -982,24 +799,16 @@ func (rc *reqCtx) problem(status int, code, title, detail string, errs ...wireFi
 	_ = json.NewEncoder(rc.w).Encode(body)
 }
 
-// inProgress is db/idempotency.py's 409 idempotency_in_progress. The real API
-// sends no Retry-After with it, so the client backs off with jitter (which has
-// its own client tests); the fake sends 0 so that the acceptance tests, which
-// cannot shorten that backoff, do not sleep.
 func (rc *reqCtx) inProgress() {
 	rc.w.Header().Set("Retry-After", "0")
 	rc.conflict("idempotency_in_progress", detailIdempotencyInProgress)
 }
 
-// noContent writes an empty 204, the success of a delete that has nothing to say.
 func (rc *reqCtx) noContent() {
 	rc.w.Header().Set("X-Request-ID", rc.rid)
 	rc.w.WriteHeader(http.StatusNoContent)
 }
 
-// notFound is errors.py not_found(resource): the one helper every resource 404
-// of the API comes from (vm, public_ip, ssh_key, and also organization,
-// "compute service" and region).
 func (rc *reqCtx) notFound(resource string) {
 	rc.problem(http.StatusNotFound, "not_found", "Resource not found",
 		"no "+resource+" matching that identifier is visible to this organization")
@@ -1013,14 +822,11 @@ func (rc *reqCtx) unprocessable(code, detail string) {
 	rc.problem(http.StatusUnprocessableEntity, code, "Unprocessable", detail)
 }
 
-// invalid is a 400 invalid_request, the shape every validation failure takes.
 func (rc *reqCtx) invalid(errs ...wireFieldError) {
 	rc.problem(http.StatusBadRequest, "invalid_request", "Invalid request",
 		"the request body or parameters failed validation", errs...)
 }
 
-// parseRoute maps (method, path below the org) to a route key and the uuid
-// path parameter, if any.
 func parseRoute(method, rest string) (key, param, id string, ok bool) {
 	parts := strings.Split(rest, "/")
 	switch {
@@ -1094,8 +900,6 @@ func (f *fakeAPI) handle(w http.ResponseWriter, r *http.Request) {
 	f.serveChecked(rc)
 }
 
-// routePermissions is ROUTE_PERMISSIONS (permissions.py) restricted to the
-// routes this fake serves.
 var routePermissions = map[string]string{
 	"POST compute/instances":                              "compute.instance.create",
 	"GET compute/instances/{vm_id}":                       "compute.instance.read",
@@ -1132,17 +936,12 @@ var routePermissions = map[string]string{
 	"DELETE compute/public-ips/{public_ip_id}":            "edge.public_ip.release",
 	"POST compute/public-ips/{public_ip_id}/associate":    "edge.public_ip.allocate",
 	"POST compute/public-ips/{public_ip_id}/disassociate": "edge.public_ip.release",
-	// The four compute.ssh_key.* permissions of the TF7 plan §3.3 point 3: the
-	// reads sit with compute:read, the mutations with compute:write.
-	"POST compute/ssh-keys":                "compute.ssh_key.create",
-	"GET compute/ssh-keys":                 "compute.ssh_key.list",
-	"GET compute/ssh-keys/{ssh_key_id}":    "compute.ssh_key.read",
-	"DELETE compute/ssh-keys/{ssh_key_id}": "compute.ssh_key.delete",
+	"POST compute/ssh-keys":                               "compute.ssh_key.create",
+	"GET compute/ssh-keys":                                "compute.ssh_key.list",
+	"GET compute/ssh-keys/{ssh_key_id}":                   "compute.ssh_key.read",
+	"DELETE compute/ssh-keys/{ssh_key_id}":                "compute.ssh_key.delete",
 }
 
-// scopeGrants is SCOPE_PERMISSIONS (permissions.py): the legacy read and write
-// scopes, and the family bundles compute:* (compute. and operation.) and
-// network:* (network. and edge.), each also carrying org.read.
 func scopeGrants(scope, perm string) bool {
 	isRead := strings.HasSuffix(perm, ".read") || strings.HasSuffix(perm, ".list")
 	switch scope {
@@ -1154,7 +953,6 @@ func scopeGrants(scope, perm string) bool {
 		if perm == "org.read" {
 			return true
 		}
-		// compute:read and compute:write also carry project.list and project.read (permissions.py).
 		if (perm == "project.list" || perm == "project.read") && strings.HasPrefix(scope, "compute:") {
 			return true
 		}
@@ -1208,8 +1006,6 @@ func (f *fakeAPI) serve(rc *reqCtx) {
 	f.calls = append(f.calls, route)
 	f.mu.Unlock()
 
-	// A malformed organization is refused before the credential is looked at
-	// (deps.py current_principal), so it is a 400 whatever the key.
 	if !anyUUIDRE.MatchString(orgRaw) {
 		rc.invalid(wireFieldError{Field: "org", Message: "Input should be a valid UUID"})
 		return
@@ -1217,14 +1013,10 @@ func (f *fakeAPI) serve(rc *reqCtx) {
 	if !f.authenticate(rc) {
 		return
 	}
-	// The org boundary: a key for another organization reads exactly like an
-	// organization that does not exist (deps.py: 404 not_found).
 	if orgRaw != f.org {
 		rc.notFound("organization")
 		return
 	}
-	// A key restricted to other networks is refused once it has proved to be a
-	// valid key of this organization (deps.py _principal_from_api_token).
 	f.mu.Lock()
 	denied := f.sourceDenied
 	f.mu.Unlock()
@@ -1233,15 +1025,11 @@ func (f *fakeAPI) serve(rc *reqCtx) {
 			"this API token cannot be used from this network address")
 		return
 	}
-	// Then the permission (require_permission), before anything about the
-	// request itself is validated.
 	if perm := routePermissions[route]; perm != "" && !rc.allows(perm) {
 		rc.problem(http.StatusForbidden, "permission_denied", "Forbidden",
 			"this credential does not carry the '"+perm+"' permission")
 		return
 	}
-	// Path parameters are validated with the rest of the request, after the
-	// credential and the org boundary (FastAPI raises dependency errors first).
 	if param != "" && !anyUUIDRE.MatchString(id) {
 		rc.invalid(wireFieldError{Field: param, Message: "Input should be a valid UUID"})
 		return
@@ -1323,9 +1111,6 @@ func (f *fakeAPI) serve(rc *reqCtx) {
 	}
 }
 
-// authenticate checks the bearer credential: any other key is the deployed
-// 401 ("one message for unparseable / unknown / wrong secret / revoked /
-// expired").
 func (f *fakeAPI) authenticate(rc *reqCtx) bool {
 	key, found := strings.CutPrefix(rc.r.Header.Get("Authorization"), "Bearer ")
 	f.mu.Lock()
@@ -1339,7 +1124,6 @@ func (f *fakeAPI) authenticate(rc *reqCtx) bool {
 	return true
 }
 
-// splitOrgPath splits "/v1/orgs/{org}/rest/of/path" into (org, "rest/of/path").
 func splitOrgPath(p string) (org, rest string, ok bool) {
 	const prefix = "/v1/orgs/"
 	if !strings.HasPrefix(p, prefix) {
@@ -1357,11 +1141,6 @@ func splitOrgPath(p string) (org, rest string, ok bool) {
 	return orgEsc, p[idx+1:], true
 }
 
-// --- strict body decoding (pydantic RequestModel, extra="forbid") ----------
-
-// bodyCheck decodes a JSON object field by field the way a pydantic model with
-// extra="forbid" does, collecting {field, message} entries instead of stopping
-// at the first.
 type bodyCheck struct {
 	raw  map[string]json.RawMessage
 	seen map[string]bool
@@ -1382,8 +1161,6 @@ func (b *bodyCheck) fail(field, message string) {
 	b.errs = append(b.errs, wireFieldError{Field: field, Message: message})
 }
 
-// present reports whether name was sent, recording a "Field required" error
-// when it is required and absent.
 func (b *bodyCheck) present(name string, required bool) (json.RawMessage, bool) {
 	b.seen[name] = true
 	raw, ok := b.raw[name]
@@ -1449,15 +1226,10 @@ func (b *bodyCheck) integer(name string, required bool, ge int64) int {
 	return int(n)
 }
 
-// vmHostnamePattern is the customer API's hostname rule: a dotted sequence of
-// DNS labels. The create and patch bodies are checked against it after the 253
-// character ceiling.
 const vmHostnamePattern = `^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`
 
 var vmHostnameRE = regexp.MustCompile(vmHostnamePattern)
 
-// checkHostname records the length, then the pattern, error for a hostname,
-// with the wording the API's validator uses.
 func (b *bodyCheck) checkHostname(field, value string) {
 	if len([]rune(value)) > 253 {
 		b.fail(field, "String should have at most 253 characters")
@@ -1484,7 +1256,6 @@ func (b *bodyCheck) strList(name string) []string {
 	return l
 }
 
-// finish reports every field the model does not declare, then all errors.
 func (b *bodyCheck) finish() []wireFieldError {
 	for name := range b.raw {
 		if !b.seen[name] {
@@ -1495,12 +1266,6 @@ func (b *bodyCheck) finish() []wireFieldError {
 	return b.errs
 }
 
-// --- VM handlers -----------------------------------------------------------
-
-// vmCreateIn holds the create body. The optional fields -- Hostname, InstanceType, StoragePool, NetworkProfile and the
-// three sizes -- are plain values, empty or zero meaning not given, on purpose: the idempotency digest is
-// fmt.Sprintf("%+v", req), which would print a pointer as an address. (The API reads an empty string as a pool that was
-// named; no test sends one, and the client leaves a zero value out of the body.)
 type vmCreateIn struct {
 	Name, Image, StoragePool, Region, NetworkProfile, WorkloadType string
 	Hostname, InstanceType, HostID                                 string
@@ -1511,15 +1276,12 @@ type vmCreateIn struct {
 	NICs                                                           []fakeNICIn
 }
 
-// fakeNICIn is one entry of a create's network_interfaces (NetworkInterfaceIn); "" is no address and no MAC asked for.
 type fakeNICIn struct {
 	PrivateIP, MAC  string
 	Secondary       []string
 	SourceDestCheck bool
 }
 
-// nics reads network_interfaces: a list of objects that say private_ip, mac_address, secondary_private_ips and
-// source_dest_check (true when left out), and nothing else.
 func (b *bodyCheck) nics(name string) []fakeNICIn {
 	raw, ok := b.present(name, false)
 	if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
@@ -1596,7 +1358,6 @@ func decodeVmCreate(r io.Reader) (vmCreateIn, []wireFieldError) {
 	return in, b.finish()
 }
 
-// strOrEmpty reads an optional string: absent and null both mean "".
 func strOrEmpty(s *string) string {
 	if s == nil {
 		return ""
@@ -1622,11 +1383,8 @@ func (f *fakeAPI) operationLocation(op wireOperationRef) string {
 	return "/v1/orgs/" + f.org + "/operations/" + op.ID
 }
 
-// vmNameRE is naming.py's NAME_RE: a DNS label, 1-63 characters.
 var vmNameRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-// canonicalVmName is naming.py canonical_name: trimmed, lower-cased, a
-// trailing .virtscale.nl stripped, then it must be a DNS label.
 func canonicalVmName(raw string) (string, bool) {
 	name := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".virtscale.nl")
 	return name, vmNameRE.MatchString(name)
@@ -1637,13 +1395,9 @@ const (
 	detailUserDataNotReady    = "cloud-init user data is not switched on for this API yet"
 	detailResizeNotReady      = "resizing an instance is not switched on for this organization yet"
 
-	// fakeMaxUserDataBytes is the ceiling of the decoded user_data (32 KiB).
 	fakeMaxUserDataBytes = 32 * 1024
 )
 
-// checkUserData is _check_user_data (PROV-002): any non-null value is 503 not_ready while the deployment has cloud-init
-// off, then the value is judged: standard base64, not empty, at most 32 KiB decoded (422 user_data_invalid, a fixed
-// sentence that repeats nothing of the payload). It answers the refusal itself and reports whether the create may go on.
 func (f *fakeAPI) checkUserData(rc *reqCtx, req vmCreateIn) bool {
 	if !req.HasUserData {
 		return true
@@ -1669,12 +1423,6 @@ func (f *fakeAPI) checkUserData(rc *reqCtx, req vmCreateIn) bool {
 	return false
 }
 
-// createVm follows compute.py create_vm's gate order: body validation, then
-// user_data (before the key is claimed), then -- TF7 -- the SSH-key flag
-// (a non-empty ssh_keys while the keystore is off is 503 not_ready, also
-// before the key is claimed), then the shape of the sizes (_check_create_shape,
-// also before the key), then the Idempotency-Key claim, then
-// create_vm_request's own checks, which resolve ssh_keys against the keystore.
 func (f *fakeAPI) createVm(rc *reqCtx) {
 	raw, _ := io.ReadAll(rc.r.Body)
 	f.recordBody("POST compute/instances", raw)
@@ -1720,7 +1468,6 @@ func (f *fakeAPI) createVm(rc *reqCtx) {
 		}
 	}
 
-	// Who is asking, before anything about where: one sentence for every organization that is not internal.
 	if req.HostID != "" && !f.internalOrg {
 		rc.unprocessable("host_placement_not_allowed", detailHostPlacementNotAllowed)
 		return
@@ -1746,7 +1493,6 @@ func (f *fakeAPI) createVm(rc *reqCtx) {
 		rc.unprocessable("workload_not_allowed", "a customer account cannot request infra workloads")
 		return
 	}
-	// What the type or the defaults fill in, decided before the name is judged like create_vm_request does.
 	sizes, ok := resolveCreateSizes(rc, req)
 	if !ok {
 		return
@@ -1777,10 +1523,6 @@ func (f *fakeAPI) createVm(rc *reqCtx) {
 	id := fakeUUID(1, f.vmSeq)
 	now := time.Now().UTC()
 
-	// An "alias-" prefixed image id simulates a catalogue id (ImageOut.id)
-	// that diverges from the image_id the API echoes back on the created vm
-	// (VmOut.image.image_id) -- see Finding 1. Every other image id echoes
-	// back unchanged, matching prior behavior.
 	imageID := req.Image
 	if strings.HasPrefix(req.Image, "alias-") {
 		imageID = req.Image + "-image-uuid"
@@ -1852,21 +1594,15 @@ func (f *fakeAPI) createVm(rc *reqCtx) {
 	rc.json(http.StatusAccepted, payload, "Location", location, "ETag", generationETag(vm.Generation))
 }
 
-// The compute hosts of the fake's regions, in the spelling the API stores (compute_hosts.hostname; a create names one
-// without regard to case), and the storage pools that keep the disk on the host the instance runs on, with the hosts
-// that have a volume type for them (config/compute-platform.yaml: ams1-local and its host_volume_types).
 var (
 	fakeHosts          = map[string]string{"IKVM-AMS1-01": "ams", "IKVM-AMS1-02": "ams", "IKVM-AMS1-03": "ams", "IKVM-GRO1-01": "gro"}
 	fakeHostLocalPools = map[string][]string{"ams1-local": {"IKVM-AMS1-01", "IKVM-AMS1-02", "IKVM-AMS1-03"}}
 )
 
-// hostIDPattern is the API's rule for host_id: one plain host name.
 const hostIDPattern = `^[A-Za-z0-9][A-Za-z0-9-]{0,62}$`
 
 var hostIDRE = regexp.MustCompile(hostIDPattern)
 
-// The sentences of the host refusals (domain/compute/vms.py): fixed, whatever the caller named, so that they cannot be
-// used to list hosts.
 const (
 	detailHostPlacementNotAllowed = "placing an instance on a named host is not available to this organization"
 	detailHostUnavailable         = "the named host is not available for this instance"
@@ -1874,9 +1610,6 @@ const (
 	detailResizeNotAvailable      = "an instance placed on a named host is not resized in place; replace it"
 )
 
-// resolveHost is the host part of create_vm_request, decided after the pool is: a host-local pool needs a host, and a
-// host named must be one of the create's region (and of the pool's hosts, for a host-local pool). It answers the 422
-// itself and returns the host in the API's spelling, nil when none was named.
 func resolveHost(rc *reqCtx, req vmCreateIn, pool string) (*string, bool) {
 	local, isLocal := fakeHostLocalPools[pool]
 	if isLocal && req.HostID == "" {
@@ -1898,14 +1631,8 @@ func resolveHost(rc *reqCtx, req vmCreateIn, pool string) (*string, bool) {
 const detailNetworkInterfaceNotAllowed = "setting a private IP address, MAC address or secondary IP addresses on a network interface " +
 	"is not available to this organization"
 
-// fakeProfileNICs is, per network profile, the network interfaces it has and whether each filters (port security). The
-// profile of AMS1's k8s-geneve network has one that filters; any profile the fake does not list is a copy of it.
-// ams-dual is for the tests that need an interface that cannot take a secondary address.
 var fakeProfileNICs = map[string][]bool{"ams-ssd-infra": {true}, "ams-dual": {true, false}}
 
-// resolveNICs is network_interfaces.normalise of the API: what entries may say, judged once the profile is known, with
-// every problem reported at once as 422 invalid_spec. It returns what is stored (MAC in lower case with colons), nil
-// when the create asked for nothing.
 func resolveNICs(rc *reqCtx, req vmCreateIn, profile string) ([]wireNetworkInterfaceOut, bool) {
 	if len(req.NICs) == 0 {
 		return nil, true
@@ -1982,7 +1709,6 @@ func resolveNICs(rc *reqCtx, req vmCreateIn, profile string) ([]wireNetworkInter
 	return out, true
 }
 
-// fakeNICAddress is one IPv4 address a port can hold ("" for none, or for one that is reported in problems).
 func fakeNICAddress(value, where string, problems *[]string) string {
 	if value == "" {
 		return ""
@@ -1995,8 +1721,6 @@ func fakeNICAddress(value, where string, problems *[]string) string {
 	return a.String()
 }
 
-// fakeNICMAC is a unicast MAC address that is not all zero, with its pairs split by colons or hyphens, as lower case
-// with colons.
 func fakeNICMAC(value string) (string, bool) {
 	if len(value) != 17 || (value[2] != ':' && value[2] != '-') {
 		return "", false
@@ -2018,19 +1742,14 @@ func fakeNICMAC(value string) (string, bool) {
 	return strings.Join(parts, ":"), true
 }
 
-// createChoices is what a create ends up with after the API has applied its defaults.
 type createChoices struct {
 	vcpus, memoryMB, diskGB int
 	pool, profile           string
 }
 
-// The pool and the profile the real API picks when a create names none, as the fake's region gro has them: a type is
-// built on its own pool (the offering's storage pool), and the profile is the first one the organization may use.
 func fakeDefaultStoragePool(region string) string    { return region + "-ceph" }
 func fakeDefaultNetworkProfile(region string) string { return region + "-tenant-default" }
 
-// checkCreateShape is _check_create_shape of the customer API, which runs before the Idempotency-Key is claimed: the
-// one-of rule for how a create sizes the server. It answers the 422 itself and reports whether the create may go on.
 func checkCreateShape(rc *reqCtx, req vmCreateIn) bool {
 	given := 0
 	for _, size := range []int{req.VCPUs, req.MemoryMB, req.DiskGB} {
@@ -2053,8 +1772,6 @@ func checkCreateShape(rc *reqCtx, req vmCreateIn) bool {
 	return false
 }
 
-// resolveCreateSizes is the part of create_vm_request that turns a type into its sizes and pool, and fills in the
-// profile. A type is available when it is active and sold in the region (instance_types.resolve_for_create).
 func resolveCreateSizes(rc *reqCtx, req vmCreateIn) (createChoices, bool) {
 	out := createChoices{req.VCPUs, req.MemoryMB, req.DiskGB, req.StoragePool, req.NetworkProfile}
 	if req.InstanceType != "" {
@@ -2079,9 +1796,6 @@ func resolveCreateSizes(rc *reqCtx, req vmCreateIn) (createChoices, bool) {
 	return out, true
 }
 
-// hostnameTaken reports whether a live instance of f.org other than exceptID
-// holds hostname. A row of another organization never counts as a holder.
-// f.mu must be held.
 func (f *fakeAPI) hostnameTaken(hostname, exceptID string) bool {
 	for id, vm := range f.vms {
 		if id == exceptID || vm.OrgID != f.org || vm.deletedAt != nil || vm.Hostname == nil {
@@ -2098,9 +1812,6 @@ func hostnameTakenDetail(hostname string) string {
 	return fmt.Sprintf("the hostname '%s' is already in use by another instance of this organization", hostname)
 }
 
-// getVm: "a foreign row and a soft-deleted row both read as absent"
-// (compute.py get_vm). The read that moves a deleting vm to deleted therefore
-// answers 404 at once, as the real GET does once the executor has committed.
 func (f *fakeAPI) getVm(rc *reqCtx, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2119,15 +1830,8 @@ func (f *fakeAPI) getVm(rc *reqCtx, id string) {
 	rc.json(http.StatusOK, vm.wireVmOut, "ETag", generationETag(vm.Generation))
 }
 
-// generationETag is the ETag every GET, the create answer and the patch answer
-// carry: the generation, in double quotes.
 func generationETag(n int64) string { return fmt.Sprintf("\"%d\"", n) }
 
-// advance moves vm one step the way the executor does: pending ->
-// provisioning -> running (or -> error, for a name starting with "fail-");
-// and, once a delete has set desired_state=deleted, -> deleting -> deleted
-// with the tombstone. It is a no-op in any other state, so repeated GETs after
-// convergence are stable.
 func (f *fakeAPI) advance(vm *fakeVm) {
 	switch {
 	case vm.State == "deleting":
@@ -2157,9 +1861,6 @@ func (f *fakeAPI) advance(vm *fakeVm) {
 			vm.State = "running"
 			f.nextOctet++
 			addr := fmt.Sprintf("10.128.3.%d", f.nextOctet)
-			// observed_status and observed_addresses are still published, as
-			// the real API still publishes them, but they are decoys now: a
-			// client that keeps reading them reports the wrong values.
 			active := "ACTIVE"
 			vm.ObservedStatus = &active
 			vm.ObservedAddresses = map[string]any{fakeNetwork: []any{map[string]any{
@@ -2183,17 +1884,12 @@ func (f *fakeAPI) advance(vm *fakeVm) {
 	vm.UpdatedAt = time.Now().UTC()
 }
 
-// fakeNetwork is the one network the fake's vms sit on.
 const fakeNetwork = "gro-tenant-default"
 
-// attachFloating PREPENDS an associated public IP to the vm's addresses, so
-// addresses[0] is the public one while private_ip keeps the private one. It no
-// longer touches observed_addresses: those are decoys now.
 func attachFloating(vm *fakeVm, addr string) {
 	vm.Addresses = append([]string{addr}, vm.Addresses...)
 }
 
-// detachFloating removes addr from the vm's addresses again.
 func detachFloating(vm *fakeVm, addr string) {
 	kept := make([]string, 0, len(vm.Addresses))
 	for _, a := range vm.Addresses {
@@ -2204,18 +1900,11 @@ func detachFloating(vm *fakeVm, addr string) {
 	vm.Addresses = kept
 }
 
-// deleteVm declares desired_state=deleted and queues the teardown; state is
-// left alone (the executor commits deleting itself). One operation per
-// resource: a delete while the create or an earlier delete is still running is
-// 409 operation_in_flight, and a vm that is gone is 404 (vms.py
-// delete_vm_request).
 func (f *fakeAPI) deleteVm(rc *reqCtx, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	vm, ok := f.vms[id]
-	// _refuse_while_protected comes first and only looks at a live vm; an
-	// unknown or gone one falls through to the 404 below.
 	if ok && vm.deletedAt == nil && vm.Protected {
 		rc.conflict("vm_protected", fmt.Sprintf("this VM is protected against deletion; an owner of this "+
 			"organization has to switch that off first, with PUT /v1/orgs/%s/compute/instances/%s/protection", f.org, id))
@@ -2241,14 +1930,10 @@ func (f *fakeAPI) deleteVm(rc *reqCtx, id string) {
 		"Location", f.operationLocation(op))
 }
 
-// vmPatchIn is the PATCH body: hostname is required and may be null (which
-// clears it).
 type vmPatchIn struct {
 	Hostname *string
 }
 
-// decodeVmPatch reads {"hostname": "<fqdn>"} or {"hostname": null}; hostname is
-// required and nothing else is accepted (the body decoder is strict).
 func decodeVmPatch(r io.Reader) (vmPatchIn, []wireFieldError) {
 	b := newBodyCheck(r)
 	in := vmPatchIn{}
@@ -2268,11 +1953,8 @@ func decodeVmPatch(r io.Reader) (vmPatchIn, []wireFieldError) {
 	return in, b.finish()
 }
 
-// ifMatchRE is a well-formed If-Match: a double-quoted integer.
 var ifMatchRE = regexp.MustCompile(`^"(\d+)"$`)
 
-// patchDigest is the PATCH Idempotency-Key digest: the instance id and the
-// hostname value, null differing from any string.
 func patchDigest(id string, hostname *string) string {
 	h, has := "", false
 	if hostname != nil {
@@ -2286,10 +1968,6 @@ func patchDigest(id string, hostname *string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// patchVm is PATCH /compute/instances/{id}: it sets or clears the hostname,
-// gated in the API's order -- body, liveness, Idempotency-Key replay, If-Match,
-// the hostname's uniqueness -- and answers the bare VmOut at its new
-// generation, with the ETag header.
 func (f *fakeAPI) patchVm(rc *reqCtx, id string) {
 	raw, _ := io.ReadAll(rc.r.Body)
 
@@ -2332,9 +2010,6 @@ func (f *fakeAPI) patchVm(rc *reqCtx, id string) {
 				rc.conflict("idempotency_key_reused", "this Idempotency-Key was already used with a different request body")
 				return
 			}
-			// The replay comes before If-Match: the retry of a request that
-			// already succeeded gets its first answer back, stale condition or
-			// not.
 			rc.raw(rec.status, rec.body, "ETag", rec.etag)
 			return
 		}
@@ -2389,9 +2064,6 @@ func (f *fakeAPI) patchVm(rc *reqCtx, id string) {
 	rc.json(http.StatusOK, vm.wireVmOut, "ETag", generationETag(vm.Generation))
 }
 
-// advanceResize is the resize executor: the first read after the 202 finds the cloud has accepted it (state resizing,
-// operation running), the next finds it done -- the new size committed and the state back to what it was -- or, for a
-// resize that cannot be completed, reverted: the old size, the failure recorded on the row and on the operation.
 func (f *fakeAPI) advanceResize(vm *fakeVm) {
 	rz := vm.resize
 	if vm.State != "resizing" {
@@ -2415,16 +2087,12 @@ func (f *fakeAPI) advanceResize(vm *fakeVm) {
 	vm.resize = nil
 }
 
-// recordBody keeps the body of a request of route, for the routes a test asks about.
 func (f *fakeAPI) recordBody(route string, raw []byte) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.bodies[route] = append(f.bodies[route], string(raw))
 }
 
-// resizeVm is POST /compute/instances/{id}/resize (vms.py resize_vm_request): body, the switch, the vm, a state it can
-// be resized in, no other operation, a size that differs and is on the grid. It writes a target, never a size: the
-// executor (advanceResize) commits the size once the cloud has confirmed it.
 func (f *fakeAPI) resizeVm(rc *reqCtx, id string) {
 	raw, _ := io.ReadAll(rc.r.Body)
 	f.recordBody("POST compute/instances/{vm_id}/resize", raw)
@@ -2447,7 +2115,7 @@ func (f *fakeAPI) resizeVm(rc *reqCtx, id string) {
 		rc.notFound("vm")
 		return
 	}
-	if vm.HostID != nil { // not here rather than not now: a cold resize may land on another host (_refuse_unless_resizable)
+	if vm.HostID != nil {
 		rc.conflict("resize_not_available", detailResizeNotAvailable)
 		return
 	}
@@ -2493,8 +2161,6 @@ func containsInt(list []int, n int) bool {
 	return false
 }
 
-// setProtection is PUT /compute/instances/{id}/protection: the delete guard on or off. It changes nothing about the
-// VM itself -- no restart, no operation -- so it answers 200 with the VM.
 func (f *fakeAPI) setProtection(rc *reqCtx, id string) {
 	raw, _ := io.ReadAll(rc.r.Body)
 	f.recordBody("PUT compute/instances/{vm_id}/protection", raw)
@@ -2522,7 +2188,6 @@ func (f *fakeAPI) setProtection(rc *reqCtx, id string) {
 	rc.json(http.StatusOK, vm.wireVmOut, "ETag", generationETag(vm.Generation))
 }
 
-// getOperation is GET /operations/{id}, for the operations of the resizes the fake has accepted.
 func (f *fakeAPI) getOperation(rc *reqCtx, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2534,8 +2199,6 @@ func (f *fakeAPI) getOperation(rc *reqCtx, id string) {
 	rc.json(http.StatusOK, *op)
 }
 
-// --- Public IP handlers ------------------------------------------------
-
 func (f *fakeAPI) newPublicIPOperation(typ, id string) wireOperationRef {
 	return f.newOperation(typ, "public_ip", id, time.Now().UTC())
 }
@@ -2545,8 +2208,6 @@ func (f *fakeAPI) publicIPAccepted(rc *reqCtx, ip *fakePublicIP, op wireOperatio
 		"Location", f.operationLocation(op))
 }
 
-// createPublicIp allocates a public IP in state "pending", or 422
-// quota_exceeded at the per-region ceiling (one for customer-default).
 func (f *fakeAPI) createPublicIp(rc *reqCtx) {
 	b := newBodyCheck(rc.r.Body)
 	regionID := b.str("region_id", true, 0, 0)
@@ -2558,8 +2219,6 @@ func (f *fakeAPI) createPublicIp(rc *reqCtx) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	// edge.py allocate_public_ip_request: this org's rows in this region that
-	// are not in error, against QuotaProfile.public_ips.
 	if f.publicIPQuota >= 0 {
 		used := 0
 		for _, other := range f.publicIPs {
@@ -2589,10 +2248,6 @@ func (f *fakeAPI) createPublicIp(rc *reqCtx) {
 	f.publicIPAccepted(rc, ip, f.newPublicIPOperation("ip.allocate", id))
 }
 
-// listPublicIps is the only read path for public IPs (there is no
-// single-item GET, matching the real API); it advances every tracked public
-// IP one step and drops any that just finished releasing, so it doubles as
-// the state machine driver the client's GetPublicIp/WaitPublicIp rely on.
 func (f *fakeAPI) listPublicIps(rc *reqCtx) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2622,14 +2277,6 @@ func (f *fakeAPI) listPublicIps(rc *reqCtx) {
 	rc.json(http.StatusOK, wireList[wirePublicIpOut]{Items: items})
 }
 
-// advancePublicIp moves ip one step through pending -> allocated,
-// associating -> associated (or -> error, when the vm being associated has a
-// name starting "ipfail-", simulating an edge that refuses the bind), and
-// disassociating -> allocated, clearing vm_id (or -> error, when the vm being
-// disassociated has a name starting "ipdisfail-", simulating an edge that
-// refuses to release the binding). It is a no-op in any other state, so
-// repeated GETs after convergence are stable. Releasing is handled by the
-// caller (listPublicIps) since it removes the entry rather than mutating it.
 func (f *fakeAPI) advancePublicIp(ip *fakePublicIP) {
 	switch ip.State {
 	case "pending":
@@ -2671,9 +2318,6 @@ func (f *fakeAPI) advancePublicIp(ip *fakePublicIP) {
 	}
 }
 
-// associatePublicIp is edge.py associate_public_ip_request, gate by gate: the
-// address must be allocated, the vm must exist, be in the same region and be
-// running, and carry no other address.
 func (f *fakeAPI) associatePublicIp(rc *reqCtx, id string) {
 	b := newBodyCheck(rc.r.Body)
 	vmID := b.uuid("vm_id", true)
@@ -2741,8 +2385,6 @@ func (f *fakeAPI) disassociatePublicIp(rc *reqCtx, id string) {
 	f.publicIPAccepted(rc, ip, f.newPublicIPOperation("ip.disassociate", id))
 }
 
-// releasePublicIp accepts a release from allocated, associated or error; the
-// executor disassociates first when the row still names a vm.
 func (f *fakeAPI) releasePublicIp(rc *reqCtx, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2759,7 +2401,6 @@ func (f *fakeAPI) releasePublicIp(rc *reqCtx, id string) {
 		return
 	}
 
-	// The executor disassociates first when the row still names a vm.
 	if ip.VmID != nil && ip.Address != nil {
 		if vm, ok := f.vms[*ip.VmID]; ok {
 			detachFloating(vm, *ip.Address)
@@ -2772,8 +2413,6 @@ func (f *fakeAPI) releasePublicIp(rc *reqCtx, id string) {
 	f.publicIPAccepted(rc, ip, f.newPublicIPOperation("ip.release", id))
 }
 
-// --- SSH keys (docs/plans/terraform-tf7-ssh-keys.md §3.3 and §4) ------------
-
 const (
 	maxSshKeysPerVm = 10
 
@@ -2782,14 +2421,8 @@ const (
 	detailIdempotencyInProgress = "a request with this Idempotency-Key is still being processed; wait for it to finish and retry"
 )
 
-// sshKeyNameRE is the §4 name rule, case-sensitive.
 var sshKeyNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$`)
 
-// importSshKey is POST /compute/ssh-keys, in the order of §4: the body is
-// validated, then the flag (503 not_ready before the Idempotency-Key is
-// claimed), the claim, the name, the key, the quota, and last the insert, whose
-// unique (org, name) constraint is 409 name_taken. A new key answers 201 with
-// SshKeyOut and a Location header.
 func (f *fakeAPI) importSshKey(rc *reqCtx) {
 	b := newBodyCheck(rc.r.Body)
 	name := b.str("name", true, 1, 64)
@@ -2810,7 +2443,6 @@ func (f *fakeAPI) importSshKey(rc *reqCtx) {
 	idemKey := ""
 	var digest string
 	if key := rc.r.Header.Get("Idempotency-Key"); key != "" {
-		// The mechanism is the VM create's, one claim per (route, key).
 		idemKey = "ssh-keys|" + key
 		f.sshIdemKeysSeen = append(f.sshIdemKeysSeen, key)
 		sum := sha256.Sum256([]byte(name + "\x00" + publicKey))
@@ -2872,7 +2504,6 @@ func (f *fakeAPI) importSshKey(rc *reqCtx) {
 	rc.json(http.StatusCreated, key, "Location", location)
 }
 
-// listSshKeys is GET /compute/ssh-keys: ListResponse[SshKeyOut], oldest first.
 func (f *fakeAPI) listSshKeys(rc *reqCtx) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2885,8 +2516,6 @@ func (f *fakeAPI) listSshKeys(rc *reqCtx) {
 	rc.json(http.StatusOK, wireList[wireSshKeyOut]{Items: items})
 }
 
-// getSshKey is GET /compute/ssh-keys/{id}: another organization's key, and one
-// that does not exist, read the same, as the ssh_key 404 of the shared helper.
 func (f *fakeAPI) getSshKey(rc *reqCtx, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2899,8 +2528,6 @@ func (f *fakeAPI) getSshKey(rc *reqCtx, id string) {
 	rc.json(http.StatusOK, key)
 }
 
-// deleteSshKey is DELETE /compute/ssh-keys/{id}: 204, and VMs that were
-// created with the key keep their ssh_key_names (a launch-time snapshot).
 func (f *fakeAPI) deleteSshKey(rc *reqCtx, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2913,9 +2540,6 @@ func (f *fakeAPI) deleteSshKey(rc *reqCtx, id string) {
 	rc.noContent()
 }
 
-// resolveSshKeys is the VM create's resolution of ssh_keys against the
-// keystore (§3.3 point 4): at most 10 names, none twice, every one imported.
-// The caller holds f.mu. It answers the refusal itself and reports false.
 func (f *fakeAPI) resolveSshKeys(rc *reqCtx, names []string) bool {
 	if len(names) > maxSshKeysPerVm {
 		rc.unprocessable("too_many_ssh_keys", fmt.Sprintf("a VM can be given at most %d SSH keys", maxSshKeysPerVm))
@@ -2948,13 +2572,6 @@ func (f *fakeAPI) resolveSshKeys(rc *reqCtx, names []string) bool {
 	return true
 }
 
-// fakeParsePublicKey is what the API does with an imported key: one OpenSSH
-// line "<type> <base64> [comment]", surrounding whitespace and CRLF tolerated.
-// The stored form is "<type> <base64>" with the blob re-encoded, so spare bits
-// in the last base64 character are normalised away, and the fingerprint is
-// "SHA256:" plus the unpadded base64 of the SHA-256 of the blob, as ssh-keygen
-// -lf prints it. refusal is one of the plan's S10 sentences, "" for a key the
-// API takes. It is written from the plan, not from the provider's own parser.
 func fakeParsePublicKey(text string) (keyType, canonical, fingerprint, refusal string) {
 	const (
 		refusePrivate = "this is a private key; upload the public key (the .pub file) instead. Nothing was stored."
@@ -2994,8 +2611,6 @@ func fakeParsePublicKey(text string) (keyType, canonical, fingerprint, refusal s
 		return "", "", "", refuseData
 	}
 
-	// The blob is SSH wire format: a string naming the type, then what the type
-	// needs.
 	embedded, rest, ok := sshWireString(blob)
 	if !ok || string(embedded) != typ {
 		return "", "", "", refuseData
@@ -3014,7 +2629,7 @@ func fakeParsePublicKey(text string) (keyType, canonical, fingerprint, refusal s
 		if size := sshMpintBits(n); size < 2048 || size > 16384 {
 			return "", "", "", fmt.Sprintf("RSA keys must be 2048 to 16384 bits; this one has %d", size)
 		}
-	default: // ecdsa-sha2-nistpNNN: the curve name, then the public point
+	default:
 		curve, rest, ok1 := sshWireString(rest)
 		point, rest, ok2 := sshWireString(rest)
 		if !ok1 || !ok2 || len(rest) != 0 || "ecdsa-sha2-"+string(curve) != typ || len(point) < 2 || point[0] != 4 {
@@ -3027,8 +2642,6 @@ func fakeParsePublicKey(text string) (keyType, canonical, fingerprint, refusal s
 		"SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]), ""
 }
 
-// sshWireString reads one SSH wire string (a uint32 length and that many
-// bytes) off the front of b.
 func sshWireString(b []byte) (s, rest []byte, ok bool) {
 	if len(b) < 4 {
 		return nil, nil, false
@@ -3040,8 +2653,6 @@ func sshWireString(b []byte) (s, rest []byte, ok bool) {
 	return b[4 : 4+n], b[4+n:], true
 }
 
-// sshMpintBits is the bit length of an SSH mpint (a big-endian number, with a
-// leading zero byte when the top bit would otherwise read as a sign).
 func sshMpintBits(mpint []byte) int {
 	for len(mpint) > 0 && mpint[0] == 0 {
 		mpint = mpint[1:]
@@ -3052,11 +2663,6 @@ func sshMpintBits(mpint []byte) int {
 	return 8*(len(mpint)-1) + bits.Len8(mpint[0])
 }
 
-// --- Images handler ------------------------------------------------------
-
-// listImages returns a fixed two-image catalogue for region "gro" and an
-// empty one for any other region. region is a required query parameter, so
-// leaving it out is a 400 invalid_request like any other validation failure.
 func (f *fakeAPI) listImages(rc *reqCtx) {
 	region, ok := rc.r.URL.Query()["region"]
 	if !ok {
@@ -3077,8 +2683,6 @@ func (f *fakeAPI) listImages(rc *reqCtx) {
 		{ID: "image-ubuntu-2204", Name: "Ubuntu 22.04", OSDistro: &ubuntuDistro, OSVersion: &ubuntuVersion, MinDiskGB: 10, MinRAMMB: 512, DiskFormat: &qcow2},
 	}})
 }
-
-// --- Direct tests of the fake itself ---------------------------------------
 
 func TestFakeAPI_AuthRejectsWrongBearer(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
@@ -3136,15 +2740,6 @@ func doCreate(t *testing.T, f *fakeAPI, body string) int {
 	return resp.StatusCode
 }
 
-// --- Contract tests of the fake against the 94f5021f customer API ----------
-//
-// The provider's own tests are only as good as the fake they run against, and
-// until this file the fake serialised internal/client's own structs: a wrong
-// JSON tag in the client was mirrored on the way out and never noticed. These
-// tests pin the fake to the deployed API (s3-control-plane 94f5021f, spec
-// docs/openapi/generated/customer-v1.json plus the handlers) with wire shapes
-// transcribed from the spec, independent of internal/client.
-
 const (
 	testOrgID     = "7b2c1f10-52a1-4c3e-9d57-0a1b2c3d4e5f"
 	testOtherOrg  = "0d9c8b7a-6f5e-4d3c-8b2a-1f0e9d8c7b6a"
@@ -3152,9 +2747,6 @@ const (
 	testValidVmJS = `{"name":"web-01","image":"image-1","vcpus":1,"memory_mb":1024,"disk_gb":10,"storage_pool":"pool-1","region":"gro","network_profile":"net-1"}`
 )
 
-// Required keys per schema, transcribed from customer-v1.json. The API always
-// serialises every field (null for an unset optional one), so the set a client
-// sees is exactly this.
 var (
 	specVmOutKeys = []string{
 		"id", "org_id", "region_id", "name", "fqdn", "hostname", "host_id", "network_interfaces", "instance_type", "image", "vcpus",
@@ -3176,9 +2768,6 @@ var (
 
 var uuidRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// fakeHTTP performs one request against f with the given bearer key (none when
-// key is empty) and returns status, headers and the raw body. extra is a flat
-// list of header name/value pairs.
 func fakeHTTP(t *testing.T, f *fakeAPI, key, method, path, body string, extra ...string) (int, http.Header, []byte) {
 	t.Helper()
 	var rdr io.Reader
@@ -3300,7 +2889,6 @@ func TestFakeAPI_BadKeyIs401UnauthorizedWithTheDeployedDetail(t *testing.T) {
 func TestFakeAPI_PathIDsMustBeUUIDs(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
-	// A malformed id in the path is 400 invalid_request naming the parameter.
 	status, _, body := fakeHTTP(t, f, "good-key", http.MethodGet, vmsPath(testOrgID)+"/not-a-uuid", "")
 	if status != http.StatusBadRequest {
 		t.Fatalf("malformed vm id: status = %d, want 400 (%s)", status, body)
@@ -3314,8 +2902,6 @@ func TestFakeAPI_PathIDsMustBeUUIDs(t *testing.T) {
 		t.Errorf("errors = %v, want one entry for field vm_id", p["errors"])
 	}
 
-	// A malformed organization is refused before the credential is looked at
-	// (deps.py current_principal), so even a missing key gets the 400.
 	status, _, body = fakeHTTP(t, f, "", http.MethodGet, vmsPath("not-a-uuid")+"/"+testSomeUUID, "")
 	if status != http.StatusBadRequest {
 		t.Fatalf("malformed org: status = %d, want 400 (%s)", status, body)
@@ -3370,7 +2956,6 @@ func TestFakeAPI_RequestBodiesAreStrict(t *testing.T) {
 func TestFakeAPI_ResponseShapesMatchSpec(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
-	// POST /compute/instances -> 202 {vm, operation} with a Location header.
 	status, hdr, body := fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), testValidVmJS)
 	if status != http.StatusAccepted {
 		t.Fatalf("create: status = %d, want 202 (%s)", status, body)
@@ -3398,14 +2983,12 @@ func TestFakeAPI_ResponseShapesMatchSpec(t *testing.T) {
 		t.Errorf("vm state/desired/workload = %v/%v/%v", vm["state"], vm["desired_state"], vm["workload_type"])
 	}
 
-	// GET /compute/instances/{id} -> VmOut.
 	status, _, body = fakeHTTP(t, f, "good-key", http.MethodGet, vmsPath(testOrgID)+"/"+vm["id"].(string), "")
 	if status != http.StatusOK {
 		t.Fatalf("get: status = %d (%s)", status, body)
 	}
 	wantKeys(t, "VmOut (GET)", decodeObject(t, body), specVmOutKeys)
 
-	// GET /compute/images?region= -> ListResponse[ImageOut].
 	status, _, body = fakeHTTP(t, f, "good-key", http.MethodGet, "/v1/orgs/"+testOrgID+"/compute/images?region=gro", "")
 	if status != http.StatusOK {
 		t.Fatalf("images: status = %d (%s)", status, body)
@@ -3418,7 +3001,6 @@ func TestFakeAPI_ResponseShapesMatchSpec(t *testing.T) {
 	}
 	wantKeys(t, "ImageOut", items[0].(map[string]any), specImageOutKeys)
 
-	// POST /compute/public-ips -> 202 {public_ip, operation}; list -> ListResponse[PublicIpOut].
 	status, _, body = fakeHTTP(t, f, "good-key", http.MethodPost, "/v1/orgs/"+testOrgID+"/compute/public-ips", `{"region_id":"gro"}`)
 	if status != http.StatusAccepted {
 		t.Fatalf("allocate: status = %d (%s)", status, body)
@@ -3453,7 +3035,6 @@ func TestFakeAPI_ImagesRequireRegionAs400(t *testing.T) {
 	}
 }
 
-// createVmVia posts a create and returns the decoded {vm, operation} body.
 func createVmVia(t *testing.T, f *fakeAPI, key, body string, extra ...string) jsonObject {
 	t.Helper()
 	status, _, resp := fakeHTTP(t, f, key, http.MethodPost, vmsPath(f.org), body, extra...)
@@ -3478,7 +3059,6 @@ func deleteVmVia(t *testing.T, f *fakeAPI, key, id string) (int, map[string]any)
 	return status, decodeObject(t, resp)
 }
 
-// runVm polls a freshly created vm until it is running, as a waiter would.
 func runVm(t *testing.T, f *fakeAPI, key, id string) {
 	t.Helper()
 	for i := 0; i < 5; i++ {
@@ -3490,11 +3070,6 @@ func runVm(t *testing.T, f *fakeAPI, key, id string) {
 	t.Fatalf("vm %s never reached running", id)
 }
 
-// TestFakeAPI_DeleteFlowEndsIn404 pins what a delete looks like from outside
-// (compute.py delete_vm, executors/compute.py): the 202 body still shows the
-// old state with desired_state=deleted, then the executor commits deleting,
-// then state=deleted together with deleted_at -- and a soft-deleted row reads
-// as absent, so the GET that would have shown "deleted" is a 404.
 func TestFakeAPI_DeleteFlowEndsIn404(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	id := createVmVia(t, f, "good-key", testValidVmJS)["vm"].(map[string]any)["id"].(string)
@@ -3528,9 +3103,6 @@ func TestFakeAPI_DeleteFlowEndsIn404(t *testing.T) {
 	}
 }
 
-// TestFakeAPI_SecondDeleteIs409OperationInFlight pins uq_operations_one_in_flight:
-// one operation per resource, so a second request while one runs is a 409 --
-// during the create as much as during a delete.
 func TestFakeAPI_SecondDeleteIs409OperationInFlight(t *testing.T) {
 	const detail = "another operation is already running for this VM; wait for it to finish and retry"
 	f := newFakeAPI(t, "good-key", testOrgID)
@@ -3558,13 +3130,11 @@ func TestFakeAPI_NamesAreCanonicalisedLikeTheAPI(t *testing.T) {
 		return `{"name":` + fmt.Sprintf("%q", name) + `,"image":"i","vcpus":1,"memory_mb":1024,"disk_gb":10,"storage_pool":"p","region":"gro","network_profile":"n"}`
 	}
 
-	// Lower-cased, trimmed, and a trailing .virtscale.nl stripped (naming.py).
 	vm := createVmVia(t, f, "good-key", body("  Web-01.virtscale.nl ")).get("vm")
 	if vm["name"] != "web-01" {
 		t.Errorf("name = %q, want the canonical web-01", vm["name"])
 	}
 
-	// Anything that is not a DNS label afterwards is 422 invalid_name.
 	for _, bad := range []string{"under_score", "-lead", "trail-", "has space", strings.Repeat("a", 64)} {
 		status, _, resp := fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), body(bad))
 		p := decodeObject(t, resp)
@@ -3579,7 +3149,6 @@ func TestFakeAPI_NamesAreCanonicalisedLikeTheAPI(t *testing.T) {
 		t.Errorf("a 63 character name: status = %d, want 202", status)
 	}
 
-	// Uniqueness is on the canonical name, among live vms of the region.
 	status, _, resp := fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), body("WEB-01"))
 	p := decodeObject(t, resp)
 	if status != http.StatusConflict || p["code"] != "name_taken" || p["detail"] != "a VM named 'web-01' already exists in gro" {
@@ -3618,7 +3187,6 @@ func TestFakeAPI_RefusesWhatTheAPIRefuses(t *testing.T) {
 		t.Errorf("refused requests created %d vms", f.CreateCount())
 	}
 
-	// The allowed shapes still work: an imported key's name, null user_data, customer workload.
 	importKeyVia(t, f, "k1", testKeyEd25519)
 	vm := createVmVia(t, f, "good-key", withExtra(`"ssh_keys":["k1"],"user_data":null,"workload_type":"customer"`)).get("vm")
 	if names, _ := vm["ssh_key_names"].([]any); len(names) != 1 || names[0] != "k1" {
@@ -3629,9 +3197,6 @@ func TestFakeAPI_RefusesWhatTheAPIRefuses(t *testing.T) {
 	}
 }
 
-// TestFakeAPI_IdempotencyKeyReplaysTheStoredResponse pins db/idempotency.py:
-// same key and same body replays the stored 202 (no second vm, same ids);
-// same key and another body is 409 idempotency_key_reused.
 func TestFakeAPI_IdempotencyKeyReplaysTheStoredResponse(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
@@ -3661,24 +3226,18 @@ func TestFakeAPI_IdempotencyKeyReplaysTheStoredResponse(t *testing.T) {
 		t.Errorf("reused key: %d %v %v, want 409 idempotency_key_reused", status, p["code"], p["detail"])
 	}
 
-	// Without a key the natural uniqueness answers instead.
 	status, _, resp = fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), testValidVmJS)
 	if status != http.StatusConflict || decodeObject(t, resp)["code"] != "name_taken" {
 		t.Errorf("keyless duplicate: %d, want 409 name_taken (%s)", status, resp)
 	}
 }
 
-// get returns the nested object under key; it exists so tests can chain off
-// createVmVia without a type assertion at every call site.
 type jsonObject map[string]any
 
 func (o jsonObject) get(key string) map[string]any { return o[key].(map[string]any) }
 
-// --- public IP gates (domain/compute/edge.py) -------------------------------
-
 func ipsPath(org string) string { return "/v1/orgs/" + org + "/compute/public-ips" }
 
-// allocateIPVia allocates a public IP in region and returns its id.
 func allocateIPVia(t *testing.T, f *fakeAPI, region string) string {
 	t.Helper()
 	status, _, resp := fakeHTTP(t, f, f.apiKey, http.MethodPost, ipsPath(f.org), `{"region_id":"`+region+`"}`)
@@ -3688,7 +3247,6 @@ func allocateIPVia(t *testing.T, f *fakeAPI, region string) string {
 	return decodeObject(t, resp)["public_ip"].(map[string]any)["id"].(string)
 }
 
-// ipStateVia reads a public IP's state through the list, which also advances it.
 func ipStateVia(t *testing.T, f *fakeAPI, id string) string {
 	t.Helper()
 	_, _, resp := fakeHTTP(t, f, f.apiKey, http.MethodGet, ipsPath(f.org), "")
@@ -3737,7 +3295,6 @@ func TestFakeAPI_PublicIPGatesMatchTheDeployedAPI(t *testing.T) {
 	ipID := allocateIPVia(t, f, "gro")
 	assocBody := `{"vm_id":"` + vmID + `"}`
 
-	// pending: not associable, not releasable, not disassociable.
 	st, p := ipAction(t, f, ipID, "associate", assocBody)
 	wantProblem(t, "associate while pending", st, p, 409, "public_ip_not_allocated", "this public IP is pending, so it cannot be associated")
 	st, p = ipAction(t, f, ipID, "", "")
@@ -3747,7 +3304,6 @@ func TestFakeAPI_PublicIPGatesMatchTheDeployedAPI(t *testing.T) {
 
 	settleIP(t, f, ipID, "allocated")
 
-	// allocated: disassociate has nothing to undo; an unknown or foreign vm is 404.
 	st, p = ipAction(t, f, ipID, "disassociate", "")
 	wantProblem(t, "disassociate while allocated", st, p, 409, "public_ip_not_associated", "this public IP is allocated, so it cannot be disassociated")
 	st, p = ipAction(t, f, ipID, "associate", `{"vm_id":"`+testSomeUUID+`"}`)
@@ -3755,7 +3311,6 @@ func TestFakeAPI_PublicIPGatesMatchTheDeployedAPI(t *testing.T) {
 	st, p = ipAction(t, f, testSomeUUID, "associate", assocBody)
 	wantProblem(t, "associate an unknown ip", st, p, 404, "not_found", "no public_ip matching that identifier is visible to this organization")
 
-	// the vm is still pending: not running, so nothing can be attached to it.
 	st, p = ipAction(t, f, ipID, "associate", assocBody)
 	wantProblem(t, "associate to a vm that is not running", st, p, 409, "vm_not_in_a_state_for_this", "this VM is not running, so a public IP cannot be attached to it")
 
@@ -3768,7 +3323,6 @@ func TestFakeAPI_PublicIPGatesMatchTheDeployedAPI(t *testing.T) {
 	wantProblem(t, "associate twice", st, p, 409, "public_ip_not_allocated", "this public IP is associating, so it cannot be associated")
 	settleIP(t, f, ipID, "associated")
 
-	// an associated address can be released directly: the executor disassociates first.
 	st, _ = ipAction(t, f, ipID, "", "")
 	if st != http.StatusAccepted {
 		t.Errorf("release of an associated ip: status = %d, want 202", st)
@@ -3801,9 +3355,6 @@ func TestFakeAPI_PublicIPRegionAndOneAddressPerVm(t *testing.T) {
 	wantProblem(t, "second address on one vm", st, p, 409, "public_ip_already_associated", "this VM already has a public IP associated with it")
 }
 
-// TestFakeAPI_PublicIPQuotaIsPerRegionAndIgnoresErrorRows pins edge.py
-// allocate_public_ip_request: the count is of this org's rows in this region
-// that are not in error, against QuotaProfile.public_ips (1 for customer-default).
 func TestFakeAPI_PublicIPQuotaIsPerRegionAndIgnoresErrorRows(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
@@ -3812,11 +3363,9 @@ func TestFakeAPI_PublicIPQuotaIsPerRegionAndIgnoresErrorRows(t *testing.T) {
 	wantProblem(t, "second ip in the region", status, decodeObject(t, resp), 422, "quota_exceeded",
 		"public IPs: 1 in use plus 1 requested exceeds the limit of 1 for this account")
 
-	other := allocateIPVia(t, f, "ams") // another region has its own count
+	other := allocateIPVia(t, f, "ams")
 	_ = other
 
-	// A row in error holds no address and does not count: drive the first one
-	// into error (a vm named ipfail-* refuses the bind) and allocate again.
 	vm := `{"name":"ipfail-x","image":"i","vcpus":1,"memory_mb":1024,"disk_gb":10,"storage_pool":"p","region":"gro","network_profile":"n"}`
 	vmID := createVmVia(t, f, "good-key", vm).get("vm")["id"].(string)
 	runVm(t, f, "good-key", vmID)
@@ -3829,8 +3378,6 @@ func TestFakeAPI_PublicIPQuotaIsPerRegionAndIgnoresErrorRows(t *testing.T) {
 		t.Error("an error row must not count against the quota")
 	}
 }
-
-// --- keys, scopes and refusals (deps.py, permissions.py) --------------------
 
 func TestFakeAPI_KeyScopesGatePermissions(t *testing.T) {
 	f := newFakeAPI(t, "full-key", testOrgID)
@@ -3848,7 +3395,7 @@ func TestFakeAPI_KeyScopesGatePermissions(t *testing.T) {
 
 	type call struct {
 		method, path, body string
-		perm               string // permission the route needs
+		perm               string
 	}
 	create := call{http.MethodPost, vmsPath(testOrgID), testValidVmJS, "compute.instance.create"}
 	getVm := call{http.MethodGet, vmPath, "", "compute.instance.read"}
@@ -3870,8 +3417,6 @@ func TestFakeAPI_KeyScopesGatePermissions(t *testing.T) {
 		allowed []call
 		refused []call
 	}{
-		// The four compute.ssh_key.* permissions ride with the compute scopes: the
-		// reads with compute:read, all four with compute:write, none with network:*.
 		{"compute-read", []call{getVm, listImages, listKeys, getKey}, []call{create, delVm, listIPs, allocate, associate, disassociate, release, importKey, delKey}},
 		{"compute-write", []call{create, getVm, delVm, listImages, importKey, listKeys, getKey, delKey}, []call{listIPs, allocate, associate, disassociate, release}},
 		{"network-write", []call{listIPs, allocate, associate, disassociate, release}, []call{create, getVm, delVm, listImages, importKey, listKeys, getKey, delKey}},
@@ -3896,9 +3441,6 @@ func TestFakeAPI_KeyScopesGatePermissions(t *testing.T) {
 		}
 	}
 
-	// The order of the gates: the credential, then the org boundary, then the
-	// permission, then the body -- so a read-only key posting garbage is told
-	// it may not post, and a foreign org is 404 whatever the key holds.
 	status, _, _ := fakeHTTP(t, f, "compute-read", http.MethodPost, vmsPath(testOrgID), `{"bogus":1}`)
 	if status != http.StatusForbidden {
 		t.Errorf("permission before body validation: status = %d, want 403", status)
@@ -3920,7 +3462,6 @@ func TestFakeAPI_SourceAddressRestriction(t *testing.T) {
 		p["detail"] != "this API token cannot be used from this network address" || p["title"] != "Forbidden" {
 		t.Errorf("restricted key: %d %v %v, want 403 source_address_not_allowed", status, p["code"], p["detail"])
 	}
-	// The credential is checked first: a wrong key learns nothing about the restriction.
 	if status, _, _ := fakeHTTP(t, f, "wrong-key", http.MethodGet, images, ""); status != http.StatusUnauthorized {
 		t.Errorf("wrong key: status = %d, want 401", status)
 	}
@@ -3932,7 +3473,6 @@ func matchMethod(method string) func(*http.Request) bool {
 	return func(r *http.Request) bool { return r.Method == method }
 }
 
-// respondThrottle is the deployed 429 (middleware/rate_limit.py).
 func respondThrottle(retryAfter string) func(*reqCtx) {
 	return func(rc *reqCtx) {
 		rc.w.Header().Set("Retry-After", retryAfter)
@@ -3941,7 +3481,6 @@ func respondThrottle(retryAfter string) func(*reqCtx) {
 	}
 }
 
-// respondGateway is what a proxy in front of the API answers: not problem+json.
 func respondGateway(status int) func(*reqCtx) {
 	return func(rc *reqCtx) {
 		rc.w.Header().Set("Content-Type", "text/html")
@@ -3950,8 +3489,6 @@ func respondGateway(status int) func(*reqCtx) {
 	}
 }
 
-// respondGatewayRetryAfter is respondGateway with a Retry-After, which some
-// proxies add; tests use "0" so a retry does not wait.
 func respondGatewayRetryAfter(status int, retryAfter string) func(*reqCtx) {
 	return func(rc *reqCtx) {
 		rc.w.Header().Set("Retry-After", retryAfter)
@@ -3959,8 +3496,6 @@ func respondGatewayRetryAfter(status int, retryAfter string) func(*reqCtx) {
 	}
 }
 
-// respondUnavailable is the deployed 503 for an unreachable dependency, which
-// carries a Retry-After.
 func respondUnavailable(retryAfter string) func(*reqCtx) {
 	return func(rc *reqCtx) {
 		rc.w.Header().Set("Retry-After", retryAfter)
@@ -3969,7 +3504,6 @@ func respondUnavailable(retryAfter string) func(*reqCtx) {
 	}
 }
 
-// respondDrop closes the connection without a response: a transport error.
 func respondDrop(rc *reqCtx) {
 	if hj, ok := rc.w.(http.Hijacker); ok {
 		if conn, _, err := hj.Hijack(); err == nil {
@@ -3978,27 +3512,20 @@ func respondDrop(rc *reqCtx) {
 	}
 }
 
-// matchRoute matches a request by method and by a piece of its path.
 func matchRoute(method, pathPiece string) func(*http.Request) bool {
 	return func(r *http.Request) bool {
 		return r.Method == method && strings.Contains(r.URL.Path, pathPiece)
 	}
 }
 
-// respondNoSuchRoute is what an unknown route (a mistyped endpoint) answers:
-// code not_found and the detail "Not Found", with nothing about a resource.
 func respondNoSuchRoute(rc *reqCtx) {
 	rc.problem(http.StatusNotFound, "not_found", "Not Found", "Not Found")
 }
 
-// respondNotFoundOf is the shared helper's 404 for a resource the request did
-// not ask about: organization, "compute service", region, or another kind.
 func respondNotFoundOf(resource string) func(*reqCtx) {
 	return func(rc *reqCtx) { rc.notFound(resource) }
 }
 
-// respondEchoingTheKey is an upstream that prints the request's Authorization
-// header into a plain-text error page, as a debug page of a proxy might.
 func respondEchoingTheKey(status int) func(*reqCtx) {
 	return func(rc *reqCtx) {
 		rc.w.Header().Set("Content-Type", "text/plain")
@@ -4007,11 +3534,6 @@ func respondEchoingTheKey(status int) func(*reqCtx) {
 	}
 }
 
-// notFoundVariants are the 404s that do not say "this resource is gone": a
-// mistyped endpoint, a proxy's page, and the shared helper's sentence for what
-// the request did not ask about (the compute service, another kind of
-// resource; the organization and a region have their own cases in the client's
-// tests). Reading them as "gone" would empty the state.
 func notFoundVariants() map[string]func(*reqCtx) {
 	return map[string]func(*reqCtx){
 		"an unknown route":         respondNoSuchRoute,
@@ -4041,9 +3563,6 @@ func TestFakeAPI_FaultInjection(t *testing.T) {
 		t.Errorf("FaultsServed = %d, want 2", f.FaultsServed())
 	}
 
-	// "After handling": the request is processed, the answer is replaced. The
-	// vm exists although the caller saw a 502, which is what makes a retry of
-	// a create without an Idempotency-Key dangerous.
 	f.FailNextAfterHandling(1, matchMethod(http.MethodPost), respondGateway(502))
 	status, _, _ := fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), testValidVmJS, "Idempotency-Key", "k1")
 	if status != http.StatusBadGateway {
@@ -4060,9 +3579,6 @@ func TestFakeAPI_FaultInjection(t *testing.T) {
 		t.Errorf("IdempotencyKeys = %v, want [k1 k1]", keys)
 	}
 
-	// A dropped connection is a transport error for the caller. A fresh
-	// connection is used on purpose: net/http silently re-sends an idempotent
-	// request when a *reused* keep-alive connection dies before any response.
 	f.FailNext(1, matchAny, respondDrop)
 	req, _ := http.NewRequest(http.MethodGet, f.URL()+images, nil)
 	req.Header.Set("Authorization", "Bearer good-key")
@@ -4073,9 +3589,6 @@ func TestFakeAPI_FaultInjection(t *testing.T) {
 	}
 }
 
-// TestFakeAPI_ProtectedVmRefusesDelete pins compute.py _refuse_while_protected:
-// while protected, a delete is 409 vm_protected whoever asks, and nothing is
-// written (so no operation is left in flight).
 func TestFakeAPI_ProtectedVmRefusesDelete(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	id := createVmVia(t, f, "good-key", testValidVmJS).get("vm")["id"].(string)
@@ -4096,9 +3609,6 @@ func TestFakeAPI_ProtectedVmRefusesDelete(t *testing.T) {
 	}
 }
 
-// TestFakeAPI_PacingKnobsKeepDeletesVisible: SetDeleteSteps and SetReleaseSteps
-// only slow the state machines down; they exist so acceptance tests can act
-// while a delete or release is running.
 func TestFakeAPI_PacingKnobsKeepDeletesVisible(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	f.SetDeleteSteps(3)
@@ -4133,10 +3643,6 @@ func TestFakeAPI_PacingKnobsKeepDeletesVisible(t *testing.T) {
 	}
 }
 
-// TestFakeAPI_AssociatedAddressShowsUpInAddresses: associating a public IP
-// PREPENDS it to VmOut.addresses, so addresses[0] is the public one while
-// private_ip keeps the private one; disassociating removes it again. The
-// Nova-shaped observed_addresses decoy is left alone.
 func TestFakeAPI_AssociatedAddressShowsUpInAddresses(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	vmID := createVmVia(t, f, "good-key", testValidVmJS).get("vm")["id"].(string)
@@ -4184,8 +3690,6 @@ func TestFakeAPI_AssociatedAddressShowsUpInAddresses(t *testing.T) {
 	}
 }
 
-// publicAddressOf reads a public IP's address from the list, which also
-// advances it.
 func publicAddressOf(t *testing.T, f *fakeAPI, id string) string {
 	t.Helper()
 	_, _, resp := fakeHTTP(t, f, f.apiKey, http.MethodGet, ipsPath(f.org), "")
@@ -4199,17 +3703,10 @@ func publicAddressOf(t *testing.T, f *fakeAPI, id string) string {
 	return ""
 }
 
-// namedVmBody is the valid create body with its name replaced.
 func namedVmBody(name string) string {
 	return strings.Replace(testValidVmJS, `"name":"web-01"`, `"name":"`+name+`"`, 1)
 }
 
-// --- the renamed instance routes and the new VmOut fields -------------------
-
-// TestFakeAPI_OldComputeVmsRoutesAreGone: the routes were renamed to
-// /compute/instances, so the old /compute/vms paths are unknown routes now --
-// the generic "Not Found" problem for every verb -- and every arrival shows up
-// in RequestedPaths, unknown routes and fault-answered requests included.
 func TestFakeAPI_OldComputeVmsRoutesAreGone(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	oldBase := "/v1/orgs/" + testOrgID + "/compute/vms"
@@ -4235,8 +3732,6 @@ func TestFakeAPI_OldComputeVmsRoutesAreGone(t *testing.T) {
 		t.Errorf("a request on the old route created %d vm(s)", f.CreateCount())
 	}
 
-	// A mistyped path and a request an injected fault swallowed before it
-	// reached a route are arrivals too.
 	unknown := "/v1/orgs/" + testOrgID + "/compute/nope"
 	f.FailNext(1, matchAny, respondNoSuchRoute)
 	if status, _, _ := fakeHTTP(t, f, "good-key", http.MethodGet, unknown, ""); status != http.StatusNotFound {
@@ -4255,9 +3750,6 @@ func TestFakeAPI_OldComputeVmsRoutesAreGone(t *testing.T) {
 	}
 }
 
-// TestFakeAPI_NewVmFieldsMatchTheContract pins the fields the new contract
-// gained: status (always the state), private_ip and addresses, generation,
-// instance_type, hostname, and the Nova-shaped observed_* decoys.
 func TestFakeAPI_NewVmFieldsMatchTheContract(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
@@ -4293,7 +3785,6 @@ func TestFakeAPI_NewVmFieldsMatchTheContract(t *testing.T) {
 		t.Errorf("created generation = %v, want 1", vm["generation"])
 	}
 
-	// A GET carries the generation in its ETag too.
 	status, hdr, body = fakeHTTP(t, f, "good-key", http.MethodGet, vmsPath(testOrgID)+"/"+id, "")
 	if status != http.StatusOK {
 		t.Fatalf("get: status = %d (%s)", status, body)
@@ -4319,7 +3810,6 @@ func TestFakeAPI_NewVmFieldsMatchTheContract(t *testing.T) {
 		t.Errorf("running generation = %v, want 1: a GET never bumps it", vm["generation"])
 	}
 
-	// The Nova-shaped fields are still published, but as decoys.
 	if vm["observed_status"] != "ACTIVE" {
 		t.Errorf("observed_status = %v, want the decoy ACTIVE", vm["observed_status"])
 	}
@@ -4328,7 +3818,6 @@ func TestFakeAPI_NewVmFieldsMatchTheContract(t *testing.T) {
 		t.Errorf("observed_addresses decoy = %q, want a 198.51.100.x address different from private_ip %q", decoy, private)
 	}
 
-	// A "noip-" name reaches running without an address at all.
 	noip := createVmVia(t, f, "good-key", namedVmBody("noip-web")).get("vm")["id"].(string)
 	runVm(t, f, "good-key", noip)
 	_, got := getVmVia(t, f, "good-key", noip)
@@ -4339,8 +3828,6 @@ func TestFakeAPI_NewVmFieldsMatchTheContract(t *testing.T) {
 		t.Errorf("noip- addresses = %v, want []", a)
 	}
 
-	// instance_type: "general.small" for a typed- name, else the body's value
-	// or null.
 	typed := createVmVia(t, f, "good-key", namedVmBody("typed-web")).get("vm")
 	if typed["instance_type"] != "general.small" {
 		t.Errorf("typed- instance_type = %v, want general.small", typed["instance_type"])
@@ -4351,18 +3838,12 @@ func TestFakeAPI_NewVmFieldsMatchTheContract(t *testing.T) {
 	}
 }
 
-// vmWithHostname is a valid create body (like vmWithKeys) that also carries a
-// hostname.
 func vmWithHostname(name, hostname string) string {
 	quoted, _ := json.Marshal(hostname)
 	return `{"name":"` + name + `","image":"image-1","vcpus":1,"memory_mb":1024,"disk_gb":10,` +
 		`"storage_pool":"pool-1","region":"gro","network_profile":"net-1","hostname":` + string(quoted) + `}`
 }
 
-// TestFakeAPI_HostnameOnCreate pins the hostname rules of the create body: the
-// pattern and the 253 character ceiling, uniqueness among the live instances of
-// the one organization (soft-deleted and foreign rows do not hold it), and that
-// a hostname still takes part in the Idempotency-Key digest.
 func TestFakeAPI_HostnameOnCreate(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
@@ -4376,7 +3857,6 @@ func TestFakeAPI_HostnameOnCreate(t *testing.T) {
 		t.Errorf("Hostname(%s) = %q, want %q", id, got, host)
 	}
 
-	// A bad hostname is a 400 invalid_request naming the field.
 	bad := []struct{ what, hostname, message string }{
 		{"upper case", "Web-01.example.com", ""},
 		{"no dot", "web01", ""},
@@ -4402,7 +3882,6 @@ func TestFakeAPI_HostnameOnCreate(t *testing.T) {
 		t.Errorf("CreateCount = %d, want 1: a refused hostname must not build a vm", f.CreateCount())
 	}
 
-	// A second live instance of the organization may not take the hostname.
 	first := createVmVia(t, f, "good-key", vmWithHostname("host-a", "a.example.com")).get("vm")
 	status, _, body := fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), vmWithHostname("host-b", "a.example.com"))
 	p := decodeObject(t, body)
@@ -4411,13 +3890,11 @@ func TestFakeAPI_HostnameOnCreate(t *testing.T) {
 		t.Errorf("second holder: %d %v %v, want 409 hostname_taken", status, p["code"], p["detail"])
 	}
 
-	// A row of another organization is no holder at all.
 	f.SeedForeignInstance("foreign.example.com")
 	if status, _, _ := fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), vmWithHostname("host-c", "foreign.example.com")); status != http.StatusAccepted {
 		t.Errorf("a foreign holder: status = %d, want 202", status)
 	}
 
-	// Once the holder is soft-deleted and gone, the hostname is free again.
 	firstID := first["id"].(string)
 	runVm(t, f, "good-key", firstID)
 	if status, _ := deleteVmVia(t, f, "good-key", firstID); status != http.StatusAccepted {
@@ -4436,8 +3913,6 @@ func TestFakeAPI_HostnameOnCreate(t *testing.T) {
 		t.Errorf("after the holder is gone: status = %d, want 202: a soft-deleted instance must not hold its hostname", status)
 	}
 
-	// The Idempotency-Key digest covers the hostname: the same key and body
-	// replay, another hostname under that key does not.
 	keyed := vmWithHostname("host-e", "e.example.com")
 	status1, _, firstAnswer := fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), keyed, "Idempotency-Key", "hk-1")
 	status2, _, secondAnswer := fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), keyed, "Idempotency-Key", "hk-1")
@@ -4450,8 +3925,6 @@ func TestFakeAPI_HostnameOnCreate(t *testing.T) {
 	}
 }
 
-// patchHostnameVia reads the current generation with a GET, then PATCHes
-// {"hostname": ...} with If-Match "<generation>". A nil hostname sends null.
 func patchHostnameVia(t *testing.T, f *fakeAPI, key, id string, hostname *string) (int, map[string]any) {
 	t.Helper()
 	status, _, body := fakeHTTP(t, f, key, http.MethodGet, vmsPath(f.org)+"/"+id, "")
@@ -4465,16 +3938,12 @@ func patchHostnameVia(t *testing.T, f *fakeAPI, key, id string, hostname *string
 	return status, decodeObject(t, body)
 }
 
-// TestFakeAPI_PatchHostnameGates pins PATCH /compute/instances/{id}: the body,
-// the liveness of the instance, the Idempotency-Key replay (before If-Match),
-// then If-Match and the hostname's uniqueness.
 func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	id := createVmVia(t, f, "good-key", testValidVmJS).get("vm")["id"].(string)
 	runVm(t, f, "good-key", id)
 	path := vmsPath(testOrgID) + "/" + id
 
-	// 428 without If-Match.
 	status, _, body := fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":"x.example.com"}`)
 	p := decodeObject(t, body)
 	if status != http.StatusPreconditionRequired || p["code"] != "precondition_required" ||
@@ -4483,7 +3952,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 		t.Errorf("no If-Match: %d %v %v %v", status, p["code"], p["title"], p["detail"])
 	}
 
-	// Anything but a double-quoted integer is a 400 naming the header.
 	for _, bad := range []string{"1", `"x"`, `"1`, `1"`, `"1 "`} {
 		status, _, body = fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":"x.example.com"}`, "If-Match", bad)
 		p = decodeObject(t, body)
@@ -4495,7 +3963,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 		}
 	}
 
-	// A stale generation is a 412 carrying the current ETag.
 	status, hdr, body := fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":"x.example.com"}`, "If-Match", `"0"`)
 	p = decodeObject(t, body)
 	if status != http.StatusPreconditionFailed || p["code"] != "generation_mismatch" || p["title"] != "Precondition failed" ||
@@ -4506,7 +3973,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 		t.Errorf("412 ETag = %q, want \"1\"", got)
 	}
 
-	// A real change: 200, the bare VmOut, generation 2 and its ETag.
 	status, hdr, body = fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":"x.example.com"}`, "If-Match", `"1"`)
 	if status != http.StatusOK {
 		t.Fatalf("patch: status = %d (%s)", status, body)
@@ -4526,7 +3992,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 		t.Errorf("stored generation/hostname = %d/%q, want 2/x.example.com", f.Generation(id), f.Hostname(id))
 	}
 
-	// The same hostname is a no-op: 200, generation unchanged.
 	status, hdr, body = fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":"x.example.com"}`, "If-Match", `"2"`)
 	if status != http.StatusOK || decodeObject(t, body)["generation"] != float64(2) ||
 		f.Generation(id) != 2 || hdr.Get("ETag") != `"2"` {
@@ -4534,7 +3999,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 			status, decodeObject(t, body)["generation"], f.Generation(id), hdr.Get("ETag"))
 	}
 
-	// null clears the hostname, which does bump the generation.
 	status, hdr, body = fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":null}`, "If-Match", `"2"`)
 	got = decodeObject(t, body)
 	if status != http.StatusOK || got["hostname"] != nil || got["generation"] != float64(3) ||
@@ -4543,7 +4007,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 			status, got["hostname"], got["generation"], hdr.Get("ETag"), f.Hostname(id))
 	}
 
-	// Another live instance of the organization holds it: 409, nothing changes.
 	createVmVia(t, f, "good-key", vmWithHostname("holder-vm", "h.example.com"))
 	status, _, body = fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":"h.example.com"}`, "If-Match", `"3"`)
 	p = decodeObject(t, body)
@@ -4555,7 +4018,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 		t.Errorf("a refused patch bumped the generation to %d, want 3", f.Generation(id))
 	}
 
-	// Unknown and soft-deleted ids are the plain vm 404.
 	status, _, body = fakeHTTP(t, f, "good-key", http.MethodPatch, vmsPath(testOrgID)+"/"+testSomeUUID, `{"hostname":"y.example.com"}`, "If-Match", `"1"`)
 	p = decodeObject(t, body)
 	if status != http.StatusNotFound || p["code"] != "not_found" ||
@@ -4563,7 +4025,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 		t.Errorf("unknown id: %d %v %v, want 404 not_found", status, p["code"], p["detail"])
 	}
 
-	// The body is strict: no extra fields, hostname required, same pattern.
 	for _, tc := range []struct{ what, body, field, message string }{
 		{"an extra field", `{"hostname":"a.example.com","extra":1}`, "extra", "Extra inputs are not permitted"},
 		{"a missing hostname", `{}`, "hostname", "Field required"},
@@ -4584,7 +4045,6 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 		}
 	}
 
-	// Idempotency: the first answer replays even though If-Match is stale now.
 	status, hdr, body = fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":"i.example.com"}`,
 		"If-Match", `"3"`, "Idempotency-Key", "pk-1")
 	if status != http.StatusOK {
@@ -4604,14 +4064,12 @@ func TestFakeAPI_PatchHostnameGates(t *testing.T) {
 		t.Errorf("a replay bumped the generation to %d, want 4", f.Generation(id))
 	}
 
-	// Same key, another hostname: the digest differs, so 409.
 	status, _, body = fakeHTTP(t, f, "good-key", http.MethodPatch, path, `{"hostname":"other.example.com"}`,
 		"If-Match", `"4"`, "Idempotency-Key", "pk-1")
 	if p := decodeObject(t, body); status != http.StatusConflict || p["code"] != "idempotency_key_reused" {
 		t.Errorf("reused key: %d %v, want 409 idempotency_key_reused", status, p["code"])
 	}
 
-	// Every PATCH that reached the route is recorded, headers and body.
 	calls := f.PatchCalls()
 	if len(calls) == 0 {
 		t.Fatal("PatchCalls is empty")
@@ -4636,9 +4094,6 @@ func containsPatchCall(calls []patchCall, want patchCall) bool {
 	return false
 }
 
-// TestFakeAPI_PatchHostnameViaReadsThenPatches exercises the helper the
-// acceptance tests drive: it reads the generation with a GET, then PATCHes with
-// If-Match, and a nil hostname clears the field.
 func TestFakeAPI_PatchHostnameViaReadsThenPatches(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	id := createVmVia(t, f, "good-key", testValidVmJS).get("vm")["id"].(string)
@@ -4657,7 +4112,6 @@ func TestFakeAPI_PatchHostnameViaReadsThenPatches(t *testing.T) {
 		t.Errorf("Hostname after clearing = %q, want \"\"", got)
 	}
 
-	// A soft-deleted instance answers the plain vm 404, like a GET does.
 	gone := createVmVia(t, f, "good-key", namedVmBody("gone-vm")).get("vm")["id"].(string)
 	runVm(t, f, "good-key", gone)
 	if st, _ := deleteVmVia(t, f, "good-key", gone); st != http.StatusAccepted {
@@ -4676,16 +4130,10 @@ func TestFakeAPI_PatchHostnameViaReadsThenPatches(t *testing.T) {
 	}
 }
 
-// --- the keystore (TF7 plan §4) ----------------------------------------------
-
-// specSshKeyOutKeys is SshKeyOut, from the plan's §4: the contract the s3cp
-// branch tf7/ssh-keys implements.
 var specSshKeyOutKeys = []string{"id", "name", "key_type", "fingerprint", "public_key", "created_at"}
 
 func sshKeysPath(org string) string { return "/v1/orgs/" + org + "/compute/ssh-keys" }
 
-// importKeyVia imports a key as the fake's own key and returns the decoded
-// SshKeyOut, failing the test unless the answer is 201.
 func importKeyVia(t *testing.T, f *fakeAPI, name, publicKey string, extra ...string) map[string]any {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{"name": name, "public_key": publicKey})
@@ -4696,8 +4144,6 @@ func importKeyVia(t *testing.T, f *fakeAPI, name, publicKey string, extra ...str
 	return decodeObject(t, resp)
 }
 
-// importKeyRaw imports a key and returns the status and decoded body, whatever
-// the answer.
 func importKeyRaw(t *testing.T, f *fakeAPI, name, publicKey string, extra ...string) (int, map[string]any) {
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{"name": name, "public_key": publicKey})
@@ -4705,7 +4151,6 @@ func importKeyRaw(t *testing.T, f *fakeAPI, name, publicKey string, extra ...str
 	return status, decodeObject(t, resp)
 }
 
-// vmWithKeys is a valid create body that names the given SSH keys.
 func vmWithKeys(name string, keys ...string) string {
 	if keys == nil {
 		keys = []string{}
@@ -4717,7 +4162,6 @@ func vmWithKeys(name string, keys ...string) string {
 func TestFakeAPI_SshKeyRoutesMatchThePlan(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
-	// POST -> 201 SshKeyOut with a Location header; the key comes back canonical.
 	body, _ := json.Marshal(map[string]string{"name": "laptop", "public_key": testKeyEd25519 + " " + testKeyEd25519Comment + "\r\n"})
 	status, hdr, resp := fakeHTTP(t, f, "good-key", http.MethodPost, sshKeysPath(testOrgID), string(body))
 	if status != http.StatusCreated {
@@ -4737,7 +4181,6 @@ func TestFakeAPI_SshKeyRoutesMatchThePlan(t *testing.T) {
 		t.Errorf("SshKeyOut = %v, want the canonical key (no comment) with its ssh-keygen fingerprint", key)
 	}
 
-	// GET one, GET the list.
 	status, _, resp = fakeHTTP(t, f, "good-key", http.MethodGet, sshKeysPath(testOrgID)+"/"+id, "")
 	if status != http.StatusOK {
 		t.Fatalf("get: status = %d (%s)", status, resp)
@@ -4753,7 +4196,6 @@ func TestFakeAPI_SshKeyRoutesMatchThePlan(t *testing.T) {
 		t.Errorf("list items = %v, want the one key", list["items"])
 	}
 
-	// DELETE -> 204 with no body; afterwards the key is the ssh_key 404, for GET and DELETE.
 	status, hdr, resp = fakeHTTP(t, f, "good-key", http.MethodDelete, sshKeysPath(testOrgID)+"/"+id, "")
 	if status != http.StatusNoContent || len(resp) != 0 || hdr.Get("X-Request-ID") == "" {
 		t.Errorf("delete: status %d, body %q, request id %q, want an empty 204 with a request id", status, resp, hdr.Get("X-Request-ID"))
@@ -4768,8 +4210,6 @@ func TestFakeAPI_SshKeyRoutesMatchThePlan(t *testing.T) {
 	}
 }
 
-// The fingerprints are the ones ssh-keygen -lf printed for keys it made, and
-// the stored form drops the comment.
 func TestFakeAPI_FingerprintsAreWhatSshKeygenPrints(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
@@ -4788,8 +4228,6 @@ func TestFakeAPI_FingerprintsAreWhatSshKeygenPrints(t *testing.T) {
 	}
 }
 
-// Two base64 texts can decode to one key when the last character carries spare
-// bits; the API stores the blob re-encoded, so there is one text per key.
 func TestFakeAPI_SpareBitsAreNormalisedAway(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
@@ -4868,7 +4306,6 @@ func TestFakeAPI_SshKeyRefusals(t *testing.T) {
 	t.Run("a name that is taken", func(t *testing.T) {
 		f := newFakeAPI(t, "good-key", testOrgID)
 		importKeyVia(t, f, "taken", testKeyEd25519)
-		// The same key material under another name is allowed; the same name is not.
 		importKeyVia(t, f, "other-name", testKeyEd25519)
 		status, p := importKeyRaw(t, f, "taken", testKeyOther)
 		wantProblem(t, "the same name", status, p, 409, "name_taken", "an SSH key named 'taken' already exists in this organization")
@@ -4897,7 +4334,6 @@ func TestFakeAPI_SshKeyRefusals(t *testing.T) {
 
 		status, p := importKeyRaw(t, f, "after", testKeyOther)
 		wantProblem(t, "import while off", status, p, 503, "not_ready", "SSH keys are not switched on yet")
-		// Reading and deleting stay served, so switching the feature off does not strand what exists.
 		if status, _, _ := fakeHTTP(t, f, "good-key", http.MethodGet, sshKeysPath(testOrgID)+"/"+id, ""); status != http.StatusOK {
 			t.Errorf("get while off: status = %d, want 200", status)
 		}
@@ -4910,9 +4346,6 @@ func TestFakeAPI_SshKeyRefusals(t *testing.T) {
 	})
 }
 
-// The key import takes the Idempotency-Key the VM create takes: the same key
-// and body replay the stored answer, another body is a client bug, and a repeat
-// that races the first request meets idempotency_in_progress first.
 func TestFakeAPI_SshKeyImportIsIdempotent(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 
@@ -4934,7 +4367,6 @@ func TestFakeAPI_SshKeyImportIsIdempotent(t *testing.T) {
 	status, _, resp := fakeHTTP(t, f, "good-key", http.MethodPost, sshKeysPath(testOrgID), string(other), "Idempotency-Key", "k1")
 	wantProblem(t, "a reused key", status, decodeObject(t, resp), 409, "idempotency_key_reused", "this Idempotency-Key was already used with a different request body")
 
-	// In flight: the next two repeats lose the race, then the stored answer replays.
 	f.InProgressFor(2)
 	for i := 0; i < 2; i++ {
 		status, _, resp = fakeHTTP(t, f, "good-key", http.MethodPost, sshKeysPath(testOrgID), string(body), "Idempotency-Key", "k1")
@@ -4947,7 +4379,6 @@ func TestFakeAPI_SshKeyImportIsIdempotent(t *testing.T) {
 		t.Errorf("SSHKeyIdempotencyKeys = %v, want the 6 keyed requests that reached the API", keys)
 	}
 
-	// The same knob races a VM create.
 	if status, _, _ = fakeHTTP(t, f, "good-key", http.MethodPost, vmsPath(testOrgID), testValidVmJS, "Idempotency-Key", "v1"); status != http.StatusAccepted {
 		t.Fatalf("vm create: status = %d", status)
 	}
@@ -4959,9 +4390,6 @@ func TestFakeAPI_SshKeyImportIsIdempotent(t *testing.T) {
 	}
 }
 
-// §3.3 point 4: the customer route resolves ssh_keys against the org's keystore
-// (never against Nova), keeps the names as a launch-time snapshot, and refuses
-// a non-empty list while the keystore is off before it claims the key.
 func TestFakeAPI_VmCreateResolvesSshKeysAgainstTheKeystore(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	create := func(body string, extra ...string) (int, map[string]any) {
@@ -4969,7 +4397,6 @@ func TestFakeAPI_VmCreateResolvesSshKeysAgainstTheKeystore(t *testing.T) {
 		return status, decodeObject(t, resp)
 	}
 
-	// An unknown name, more than ten, and a name twice.
 	status, p := create(vmWithKeys("vm-a", "nope"))
 	wantProblem(t, "an unknown key", status, p, 422, "ssh_key_not_found",
 		"no SSH key named 'nope' in this organization; import it with POST /v1/orgs/"+testOrgID+"/compute/ssh-keys")
@@ -4992,8 +4419,6 @@ func TestFakeAPI_VmCreateResolvesSshKeysAgainstTheKeystore(t *testing.T) {
 		t.Fatalf("refused creates built %d vm(s)", f.CreateCount())
 	}
 
-	// Two imported keys are fine, the names come back in the order given, and
-	// deleting a key afterwards changes nothing on the VM.
 	status, p = create(vmWithKeys("vm-a", "beta", "alpha"))
 	if status != http.StatusAccepted {
 		t.Fatalf("create with two keys: %d %v", status, p)
@@ -5010,8 +4435,6 @@ func TestFakeAPI_VmCreateResolvesSshKeysAgainstTheKeystore(t *testing.T) {
 		t.Errorf("after the key was deleted the vm lists %v, want [beta alpha] still", got)
 	}
 
-	// Switched off: a non-empty list is 503 not_ready before the key is claimed
-	// (so the same Idempotency-Key works once it is on), an empty list is served.
 	f.SetSSHKeysOn(false)
 	status, p = create(vmWithKeys("vm-b", "beta"), "Idempotency-Key", "k-off")
 	wantProblem(t, "keys while off", status, p, 503, "not_ready", "SSH keys are not switched on yet")

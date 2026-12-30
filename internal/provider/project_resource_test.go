@@ -11,8 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// Acceptance tests of virtscale_project and the virtscale_project data source against the fake (TF_ACC=1).
-
 func projectConfig(fake *fakeAPI, key, name, description, labels string) string {
 	return testAccProviderBlockWith(fake, key, testOrgID) + fmt.Sprintf(`
 resource "virtscale_project" "test" {
@@ -64,12 +62,12 @@ func TestAccProjectResource_Lifecycle(t *testing.T) {
 					},
 				),
 			},
-			{ // The same configuration plans empty.
+			{
 				Config:             projectConfig(fake, "writer", "web", "the web tier", `{ team = "a", env = "test" }`),
 				PlanOnly:           true,
 				ExpectNonEmptyPlan: false,
 			},
-			{ // Name, description and labels change in place, under the generation of a fresh read.
+			{
 				Config: projectConfig(fake, "writer", "web2", "renamed", `{ team = "b" }`),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction("virtscale_project.test", plancheck.ResourceActionUpdate),
@@ -139,9 +137,8 @@ resource "virtscale_project" "two" {
 	})
 }
 
-// Creating, renaming and deleting a project need the legacy write scope: compute:write only reads projects.
 func TestAccProjectResource_AKeyWithoutTheWriteScopeIsToldSo(t *testing.T) {
-	fake := newFakeAPI(t, "test-api-key", testOrgID) // compute:write and network:write
+	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
@@ -211,8 +208,6 @@ func TestAccProjectDataSource_UnknownName(t *testing.T) {
 	})
 }
 
-// The API answers 404 not_found both for a missing project and for an organization the key cannot see; Read must not
-// take the second for the first, or pointing the provider at the wrong organization would drop every project from state.
 func TestAccProjectResource_WrongOrganizationKeepsTheResourceInState(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.AddKey("writer", "write")

@@ -13,12 +13,10 @@ var (
 	_ datasource.DataSourceWithConfigure = &RegionsDataSource{}
 )
 
-// RegionsDataSource implements the virtscale_regions data source: every region this organization may see.
 type RegionsDataSource struct {
 	clientDataSource
 }
 
-// NewRegionsDataSource is the datasource.DataSource factory registered by the provider.
 func NewRegionsDataSource() datasource.DataSource {
 	return &RegionsDataSource{}
 }
@@ -44,12 +42,10 @@ type regionDiskTypeRow struct {
 	Status   types.String `tfsdk:"status"`
 }
 
-// Metadata sets the data source's type name to <provider type name>_regions.
 func (d *RegionsDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_regions"
 }
 
-// Schema declares the virtscale_regions attributes.
 func (d *RegionsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	str := func(desc string) schema.StringAttribute {
 		return schema.StringAttribute{Computed: true, Description: desc}
@@ -83,7 +79,6 @@ func (d *RegionsDataSource) Schema(_ context.Context, _ datasource.SchemaRequest
 	}
 }
 
-// Read lists the regions.
 func (d *RegionsDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	regions, err := d.client.ListRegions(ctx)
 	if err != nil {

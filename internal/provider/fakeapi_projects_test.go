@@ -14,10 +14,6 @@ import (
 	"time"
 )
 
-// Projects (PROV-005) and a project's VPCs (NET-001) in the fake. Shapes are ProjectOut, Vpc, VpcAccepted and
-// OperationRef of customer-v1.json (internal/contract checks them); the rules are those of routes/projects.py and
-// routes/vpcs.py of s3-control-plane 87607618.
-
 type wireProjectOut struct {
 	ID          string            `json:"id"`
 	VRN         string            `json:"vrn"`
@@ -53,23 +49,22 @@ type wireVpcAccepted struct {
 type fakeVpc struct {
 	wireVpcOut
 	project    string
-	stepsLeft  int  // reads a delete stays in "deleting"
-	failBuild  bool // the build ends in status error
-	notEmpty   bool // subnets hang off it: a delete is 409 vpc_not_empty
-	failDelete bool // the next delete ends in status error
+	stepsLeft  int
+	failBuild  bool
+	notEmpty   bool
+	failDelete bool
 }
 
-// projectState is the fake's projects and VPCs. All access is under fakeAPI.mu.
 type projectState struct {
 	projects   map[string]*wireProjectOut
 	projectSeq int
 	vpcs       map[string]*fakeVpc
 	vpcSeq     int
-	vpcsOff    bool // S3CP_COMPUTE_VPC_ENABLED=false: every VPC route is 503 not_ready
-	failVpcs   bool // new VPCs end in status error
+	vpcsOff    bool
+	failVpcs   bool
 	vpcQuota   int
-	hidden     map[string]bool // projects the project-scoped routes answer 404 project for
-	patches    []string        // "id If-Match" of every PATCH of a project, as it arrived
+	hidden     map[string]bool
+	patches    []string
 	idemKeys   []string
 }
 
@@ -90,7 +85,6 @@ var (
 	vpcRegionRE    = regexp.MustCompile(`^[a-z0-9]+$`)
 )
 
-// DefaultProjectID is the id of the organization's default project.
 func (f *fakeAPI) DefaultProjectID() string { return fakeUUID(5, 1) }
 
 func (f *fakeAPI) ProjectCount() int {
@@ -115,21 +109,18 @@ func (f *fakeAPI) VanishProject(id string) {
 	delete(f.ps.projects, id)
 }
 
-// ProjectPatches is "id If-Match body" of every PATCH of a project, in order.
 func (f *fakeAPI) ProjectPatches() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.ps.patches...)
 }
 
-// ProjectIdempotencyKeys is the Idempotency-Key of every keyed project or VPC write, in order.
 func (f *fakeAPI) ProjectIdempotencyKeys() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.ps.idemKeys...)
 }
 
-// HideProject makes the project-scoped routes answer 404 about the project (not about the VPC under it).
 func (f *fakeAPI) HideProject(id string, hidden bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -145,7 +136,6 @@ func (f *fakeAPI) SetVpcsOff(off bool) {
 	f.ps.vpcsOff = off
 }
 
-// FailVpcBuilds makes every VPC created from now on end in status error.
 func (f *fakeAPI) FailVpcBuilds() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -180,7 +170,6 @@ func (f *fakeAPI) VanishVpc(id string) {
 	delete(f.ps.vpcs, id)
 }
 
-// FailNextVpcDelete makes the next delete of the VPC end in status error (and only that one).
 func (f *fakeAPI) FailNextVpcDelete(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -189,7 +178,6 @@ func (f *fakeAPI) FailNextVpcDelete(id string) {
 	}
 }
 
-// StartVpcDelete is a delete another client asked for: the VPC reads deleting, and a second delete is 409 operation_in_flight.
 func (f *fakeAPI) StartVpcDelete(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -198,7 +186,6 @@ func (f *fakeAPI) StartVpcDelete(id string) {
 	}
 }
 
-// MakeVpcNotEmpty puts a subnet in the VPC: deleting it is 409 vpc_not_empty.
 func (f *fakeAPI) MakeVpcNotEmpty(id string, on bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -207,8 +194,6 @@ func (f *fakeAPI) MakeVpcNotEmpty(id string, on bool) {
 	}
 }
 
-// idemClaim is db/idempotency.py for one keyed write, one claim per (route, key): replied is true when the request was
-// answered from the store (the same body) or refused (another body). Call with f.mu held; follow with idemKeep.
 func (f *fakeAPI) idemClaim(rc *reqCtx, route string, payload []byte) (storeKey, digest string, replied bool) {
 	key := rc.r.Header.Get("Idempotency-Key")
 	if key == "" {
@@ -278,7 +263,6 @@ func checkLabels(b *bodyCheck, raw json.RawMessage) map[string]string {
 	return labels
 }
 
-// createProject is POST /projects: 201 ProjectOut, Location and ETag; 409 name_taken; 422 quota_exceeded at 100.
 func (f *fakeAPI) createProject(rc *reqCtx) {
 	b := newBodyCheck(rc.r.Body)
 	name := b.str("name", true, 1, 63)
@@ -330,7 +314,7 @@ func (f *fakeAPI) listProjects(rc *reqCtx) {
 	for _, p := range f.ps.projects {
 		items = append(items, *p)
 	}
-	sort.Slice(items, func(i, j int) bool { // the default first, then oldest first
+	sort.Slice(items, func(i, j int) bool {
 		if items[i].IsDefault != items[j].IsDefault {
 			return items[i].IsDefault
 		}
@@ -350,8 +334,6 @@ func (f *fakeAPI) getProject(rc *reqCtx, id string) {
 	rc.json(http.StatusOK, p, "ETag", generationETag(p.Generation))
 }
 
-// patchProject is PATCH /projects/{id}: If-Match required (428), stale is 412 generation_mismatch carrying the
-// current ETag, name_taken is 409, a field that is sent may not be null.
 func (f *fakeAPI) patchProject(rc *reqCtx, id string) {
 	ifMatch := rc.r.Header.Get("If-Match")
 	raw, _ := io.ReadAll(rc.r.Body)
@@ -430,8 +412,6 @@ func (f *fakeAPI) patchProject(rc *reqCtx, id string) {
 	rc.json(http.StatusOK, p, "ETag", generationETag(p.Generation))
 }
 
-// deleteProject is DELETE /projects/{id}: 204; 409 default_project. (409 project_not_empty is for a server, a public IP or
-// an address allocation, which the fake does not model; a test makes it with a fault.)
 func (f *fakeAPI) deleteProject(rc *reqCtx, id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -453,13 +433,8 @@ func (f *fakeAPI) deleteProject(rc *reqCtx, id string) {
 	rc.noContent()
 }
 
-// --- VPCs: /v1/projects/{project}/vpcs[/{vpc}] -------------------------------------------------
-
 var vpcRouteRE = regexp.MustCompile(`^/v1/projects/([^/]+)/vpcs(?:/([^/]+))?$`)
 
-// serveProjectScoped serves the routes that are not under /v1/orgs/{org}: a key's organization is the one it was
-// issued for. The gates follow the org-scoped ones: credential, source address, permission, ids, then the flag
-// (503 not_ready before anything else is read), then the project.
 func (f *fakeAPI) serveProjectScoped(rc *reqCtx) {
 	m := vpcRouteRE.FindStringSubmatch(rc.r.URL.Path)
 	route := ""
@@ -609,8 +584,6 @@ func (f *fakeAPI) createVpc(rc *reqCtx, project string) {
 	rc.json(http.StatusAccepted, accepted, "Location", location)
 }
 
-// advanceVpc moves a VPC one step per read: pending, creating, then active (or error for a failing build); a delete
-// stays in "deleting" for stepsLeft reads and then the row reads as absent.
 func advanceVpc(v *fakeVpc) {
 	switch v.Status {
 	case "pending":
@@ -669,7 +642,7 @@ func (f *fakeAPI) listVpcs(rc *reqCtx, project string) {
 			items = append(items, v.wireVpcOut)
 		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].ID > items[j].ID }) // newest first
+	sort.Slice(items, func(i, j int) bool { return items[i].ID > items[j].ID })
 	rc.json(http.StatusOK, wireList[wireVpcOut]{Items: items})
 }
 

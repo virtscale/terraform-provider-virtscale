@@ -8,8 +8,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 )
 
-// regexValidator refuses, at plan time, a string the API would not take, with the rule in the API's words. Only a
-// known, non-null value is checked.
 type regexValidator struct {
 	re      *regexp.Regexp
 	summary string
@@ -29,8 +27,6 @@ func (v regexValidator) ValidateString(_ context.Context, req validator.StringRe
 	}
 }
 
-// dnsLabel is the name rule of projects and VPCs (and instances): 1 to 63 lower-case letters, digits and hyphens, not
-// starting or ending with a hyphen.
 func dnsLabel(what string) regexValidator {
 	return regexValidator{
 		re:      regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`),
@@ -39,7 +35,6 @@ func dnsLabel(what string) regexValidator {
 	}
 }
 
-// maxLengthValidator refuses a string longer than max characters.
 type maxLengthValidator struct{ max int }
 
 func (v maxLengthValidator) Description(context.Context) string {
@@ -59,8 +54,6 @@ func (v maxLengthValidator) ValidateString(_ context.Context, req validator.Stri
 	}
 }
 
-// labelsValidator is the API's rule for project labels: at most 64 pairs, each key 1 to 63 characters from letters,
-// digits and _ . : / - starting with a letter or digit, each value at most 255 characters.
 type labelsValidator struct{}
 
 var labelKeyRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,62}$`)

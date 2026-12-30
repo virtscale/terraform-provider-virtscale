@@ -13,12 +13,10 @@ var (
 	_ datasource.DataSourceWithConfigure = &InstanceTypesDataSource{}
 )
 
-// InstanceTypesDataSource implements the virtscale_instance_types data source: what a server can be.
 type InstanceTypesDataSource struct {
 	clientDataSource
 }
 
-// NewInstanceTypesDataSource is the datasource.DataSource factory registered by the provider.
 func NewInstanceTypesDataSource() datasource.DataSource {
 	return &InstanceTypesDataSource{}
 }
@@ -42,12 +40,10 @@ type instanceTypeModel struct {
 	Status   types.String `tfsdk:"status"`
 }
 
-// Metadata sets the data source's type name to <provider type name>_instance_types.
 func (d *InstanceTypesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_instance_types"
 }
 
-// Schema declares the virtscale_instance_types attributes.
 func (d *InstanceTypesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	str := func(desc string) schema.StringAttribute {
 		return schema.StringAttribute{Computed: true, Description: desc}
@@ -80,7 +76,6 @@ func (d *InstanceTypesDataSource) Schema(_ context.Context, _ datasource.SchemaR
 	}
 }
 
-// Read lists the instance types, for one region when region is set.
 func (d *InstanceTypesDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var m instanceTypesModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &m)...)

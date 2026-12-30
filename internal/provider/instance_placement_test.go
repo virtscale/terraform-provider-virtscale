@@ -1,9 +1,5 @@
 package provider
 
-// Host placement and a host-local root volume for internal VMs (Track C, P1): host_id and root_block_device on
-// virtscale_instance, like aws_instance's host_id and root_block_device. Only an organization of kind internal may
-// place an instance on a host; the fake API (SetInternalOrg) answers as the API does for either kind.
-
 import (
 	"context"
 	"fmt"
@@ -18,10 +14,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// createRoute is the key under which the fake records the bodies of instance creates (see fakeAPI.Bodies).
 const createRoute = "POST compute/instances"
 
-// lastCreateBody is the body of the newest create the fake received.
 func lastCreateBody(f *fakeAPI) string {
 	b := f.Bodies(createRoute)
 	if len(b) == 0 {
@@ -30,13 +24,10 @@ func lastCreateBody(f *fakeAPI) string {
 	return b[len(b)-1]
 }
 
-// internalVM is an instance "test" in region ams (where the fake's hosts and the host-local pool ams1-local are), with
-// the given sizes and lines; the disk and the host are the caller's to say.
 func internalVM(fake *fakeAPI, name string, vcpus, memoryMB int, lines string) string {
 	return internalVMOn(fake, name, "net-1", vcpus, memoryMB, lines)
 }
 
-// internalVMOn is internalVM on the given network profile.
 func internalVMOn(fake *fakeAPI, name, profile string, vcpus, memoryMB int, lines string) string {
 	return testAccProviderBlock(fake) + fmt.Sprintf(`
 resource "virtscale_instance" "test" {
@@ -51,7 +42,6 @@ resource "virtscale_instance" "test" {
 `, name, vcpus, memoryMB, profile, lines)
 }
 
-// pinned is the lines of an instance on host with a plain disk.
 func pinned(host string) string {
 	return fmt.Sprintf("disk_gb = 10\n  storage_pool = \"pool-1\"\n  host_id = %q", host)
 }
@@ -79,10 +69,6 @@ func TestInstanceSchema_HostIDAndRootBlockDevice(t *testing.T) {
 	}
 }
 
-// host_id goes to the API as typed and comes back as the API spells the host (not case sensitive: the API stores
-// IKVM-AMS1-01 for ikvm-ams1-01). State keeps what the configuration says, so there is no diff; a different case alone
-// is not another host, so it does not replace; another host does, and so does nothing else: taking the line out keeps
-// the host. An import reads the API's spelling.
 func TestAccInstanceResource_HostIDIsSentReadBackAndReplaces(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetInternalOrg(true)
@@ -127,7 +113,7 @@ func TestAccInstanceResource_HostIDIsSentReadBackAndReplaces(t *testing.T) {
 					return nil
 				},
 			},
-			{ // The same host in the API's own spelling: an update in place that changes nothing, never a replacement.
+			{
 				Config:           cfg("IKVM-AMS1-01"),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check:            tfresource.ComposeAggregateTestCheckFunc(tfresource.TestCheckResourceAttr(instanceRes, "host_id", "IKVM-AMS1-01"), creates(1)),
@@ -137,7 +123,7 @@ func TestAccInstanceResource_HostIDIsSentReadBackAndReplaces(t *testing.T) {
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionDestroyBeforeCreate),
 				Check:            tfresource.ComposeAggregateTestCheckFunc(tfresource.TestCheckResourceAttr(instanceRes, "host_id", "IKVM-AMS1-02"), creates(2)),
 			},
-			{ // Removing the line keeps the host, like every other optional value the API reports.
+			{
 				Config:           internalVM(fake, "pin-01", 1, 1024, "disk_gb = 10\n  storage_pool = \"pool-1\""),
 				ConfigPlanChecks: planAction(plancheck.ExpectEmptyPlan()),
 			},
@@ -145,11 +131,9 @@ func TestAccInstanceResource_HostIDIsSentReadBackAndReplaces(t *testing.T) {
 	})
 }
 
-// What the API refuses is shown with its own sentence and the next step: a customer organization gets one answer
-// whatever host it names, an internal one is told when the host or the pool's host is wrong.
 func TestAccInstanceResource_HostRefusalsAreExplained(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
-	local := func(host string) string { // a disk on the host-local pool, with or without a host
+	local := func(host string) string {
 		return "disk_gb = 40\n  storage_pool = \"ams1-local\"\n  " + host
 	}
 
@@ -157,11 +141,11 @@ func TestAccInstanceResource_HostRefusalsAreExplained(t *testing.T) {
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		Steps: []tfresource.TestStep{
-			{ // Not a host name: refused at plan time, before anything is sent.
+			{
 				Config:      internalVM(fake, "refused", 1, 1024, pinned("not a host!")),
 				ExpectError: wrapSafe("one plain host name"),
 			},
-			{ // A customer organization: refused, for a host that exists and for one that does not alike.
+			{
 				Config:      internalVM(fake, "refused", 1, 1024, pinned("IKVM-AMS1-01")),
 				ExpectError: wrapSafeInOrder("host_placement_not_allowed", "internal organizations"),
 			},
@@ -169,7 +153,7 @@ func TestAccInstanceResource_HostRefusalsAreExplained(t *testing.T) {
 				Config:      internalVM(fake, "refused", 1, 1024, pinned("IKVM-NOWHERE-99")),
 				ExpectError: wrapSafeInOrder("host_placement_not_allowed", "internal organizations"),
 			},
-			{ // An internal organization: a host nobody has, and a host of another region.
+			{
 				PreConfig:   func() { fake.SetInternalOrg(true) },
 				Config:      internalVM(fake, "refused", 1, 1024, pinned("IKVM-NOWHERE-99")),
 				ExpectError: wrapSafeInOrder("host_unavailable", "check host_id"),
@@ -178,7 +162,7 @@ func TestAccInstanceResource_HostRefusalsAreExplained(t *testing.T) {
 				Config:      internalVM(fake, "refused", 1, 1024, pinned("IKVM-GRO1-01")),
 				ExpectError: wrapSafeInOrder("host_unavailable", "check host_id"),
 			},
-			{ // A host-local pool without its host.
+			{
 				Config:      internalVM(fake, "refused", 1, 1024, local("")),
 				ExpectError: wrapSafeInOrder("host_required", "set host_id"),
 			},
@@ -189,9 +173,6 @@ func TestAccInstanceResource_HostRefusalsAreExplained(t *testing.T) {
 	}
 }
 
-// The API never resizes an instance placed on a host in place (409 resize_not_available), so a different vcpus or
-// memory_mb plans a replacement when host_id is set -- in the configuration or only in state, as after an import -- and
-// no resize is asked for. Without a host the resize in place is what it was.
 func TestAccInstanceResource_APinnedInstanceIsReplacedNotResized(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetInternalOrg(true)
@@ -227,14 +208,13 @@ func TestAccInstanceResource_APinnedInstanceIsReplacedNotResized(t *testing.T) {
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionDestroyBeforeCreate),
 				Check:            replaced(3),
 			},
-			{ // The host is only in state now (the line is gone): the instance is still pinned, so still replaced. The
-				// replacement is built without a host, because the configuration names none.
+			{
 				Config:           internalVM(fake, "grow-pin", 4, 2048, disk),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionDestroyBeforeCreate),
 				Check: tfresource.ComposeAggregateTestCheckFunc(replaced(4),
 					tfresource.TestCheckNoResourceAttr(instanceRes, "host_id")),
 			},
-			{ // Not pinned any more: a resize is in place again, one POST and the same instance.
+			{
 				Config:           internalVM(fake, "grow-pin", 2, 2048, disk),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check: func(s *terraform.State) error {
@@ -248,10 +228,6 @@ func TestAccInstanceResource_APinnedInstanceIsReplacedNotResized(t *testing.T) {
 	})
 }
 
-// --- root_block_device -----------------------------------------------------------------------------------------
-
-// The block is another spelling of storage_pool and disk_gb: it sends those two fields, reads them back into itself
-// (and delete_on_termination, always true) and into the attributes, and every change of it replaces the instance.
 func TestAccInstanceResource_RootBlockDeviceIsAnotherSpellingOfPoolAndDisk(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetInternalOrg(true)
@@ -315,13 +291,13 @@ func TestAccInstanceResource_RootBlockDeviceIsAnotherSpellingOfPoolAndDisk(t *te
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionDestroyBeforeCreate),
 				Check:            tfresource.ComposeAggregateTestCheckFunc(inBlock("ams2-local", 50), state("ams2-local", 50, 3)),
 			},
-			{ // The block taken out for the same two values as attributes: the disk is the same, so no replacement.
+			{
 				Config:           vm(attrs("ams2-local", 50)),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check: tfresource.ComposeAggregateTestCheckFunc(state("ams2-local", 50, 3),
 					tfresource.TestCheckResourceAttr(instanceRes, "root_block_device.#", "0")),
 			},
-			{ // ... and the other way round: the same disk written as the block adopts it, no replacement.
+			{
 				Config:           vm(block("ams2-local", 50)),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check:            tfresource.ComposeAggregateTestCheckFunc(inBlock("ams2-local", 50), state("ams2-local", 50, 3)),
@@ -331,8 +307,6 @@ func TestAccInstanceResource_RootBlockDeviceIsAnotherSpellingOfPoolAndDisk(t *te
 	})
 }
 
-// delete_on_termination may be written down as aws_instance has it, but only as true: the platform always deletes the
-// root volume with the instance, so false is refused at plan time, before anything is sent.
 func TestAccInstanceResource_DeleteOnTerminationCanOnlyBeTrue(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetInternalOrg(true)
@@ -361,8 +335,6 @@ func TestAccInstanceResource_DeleteOnTerminationCanOnlyBeTrue(t *testing.T) {
 	}
 }
 
-// A volume_type alone goes with an instance type, as storage_pool does: the type sets the sizes, the block's
-// volume_size is read back from them.
 func TestAccInstanceResource_RootBlockDeviceVolumeTypeWithAnInstanceType(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	cfg := testAccInstanceBare(fake, "typed-vol", "gro", "instance_type = \"g1-small\"\n  root_block_device {\n    volume_type = \"gro-ceph\"\n  }")
@@ -387,7 +359,7 @@ func TestAccInstanceResource_RootBlockDeviceVolumeTypeWithAnInstanceType(t *test
 					}),
 			},
 			{Config: cfg, ConfigPlanChecks: planAction(plancheck.ExpectEmptyPlan())},
-			{ // An update in place plans the size the block leaves out as unknown, and reads it back: it is not lost.
+			{
 				Config:           testAccInstanceBare(fake, "typed-vol", "gro", "instance_type = \"g1-small\"\n  hostname = \"typed-vol.example.com\"\n  root_block_device {\n    volume_type = \"gro-ceph\"\n  }"),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check:            tfresource.TestCheckResourceAttr(instanceRes, "root_block_device.0.volume_size", "20"),
@@ -396,8 +368,6 @@ func TestAccInstanceResource_RootBlockDeviceVolumeTypeWithAnInstanceType(t *test
 	})
 }
 
-// The block does not go with what it replaces: storage_pool, disk_gb, or (for the size) an instance type; and at most
-// one block. Each is refused at plan time, with nothing sent.
 func TestAccInstanceResource_RootBlockDeviceConflictsAreRefusedAtPlanTime(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	for _, tc := range []struct {
@@ -426,9 +396,6 @@ func TestAccInstanceResource_RootBlockDeviceConflictsAreRefusedAtPlanTime(t *tes
 	}
 }
 
-// A configuration that uses neither new thing plans no difference, and neither does the instance it creates when it
-// is imported: Read puts values in root_block_device only when the state already has the block, and host_id only as the
-// API reports it (null for an instance on no named host).
 func TestAccInstanceResource_ExistingConfigurationsSeeNoDifference(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	cfg := attrConfig(fake, "plain-01", 1, 1024, 10, "")
@@ -468,11 +435,6 @@ func TestAccInstanceResource_ExistingConfigurationsSeeNoDifference(t *testing.T)
 	})
 }
 
-// --- the fake API itself ---------------------------------------------------------------------------------------
-
-// The fake answers host_id as the API does (config/compute-platform.yaml: ams1-local, and its hosts; the refusals of
-// domain/compute/vms.py): who may name a host, which host is usable, what a host-local pool needs, and that a pinned
-// instance is not resized.
 func TestFakeAPI_HostPlacementAndHostLocalPools(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	body := func(name, region, pool, extra string) string {
@@ -487,7 +449,6 @@ func TestFakeAPI_HostPlacementAndHostLocalPools(t *testing.T) {
 	}
 	const unproc = http.StatusUnprocessableEntity
 
-	// A customer organization: one answer, whatever it names.
 	refused("a customer and a real host", "c1", "ams", "ams1-local", `,"host_id":"IKVM-AMS1-01"`, unproc, "host_placement_not_allowed")
 	refused("a customer and a host nobody has", "c2", "ams", "ams1-local", `,"host_id":"IKVM-NOWHERE-99"`, unproc, "host_placement_not_allowed")
 
@@ -498,8 +459,6 @@ func TestFakeAPI_HostPlacementAndHostLocalPools(t *testing.T) {
 	refused("a host that is not in the pool's list", "i4", "ams", "ams1-local", `,"host_id":"IKVM-GRO1-01"`, unproc, "host_unavailable")
 	refused("a host name that is not a host name", "i5", "ams", "pool-1", `,"host_id":"not a host!"`, http.StatusBadRequest, "invalid_request")
 
-	// The host is matched without regard to case and answered in the API's spelling; a pool that is not host-local takes
-	// a host too.
 	local := createVmVia(t, f, "good-key", body("i6", "ams", "ams1-local", `,"host_id":"ikvm-ams1-01"`)).get("vm")
 	if local["host_id"] != "IKVM-AMS1-01" || local["storage_pool_id"] != "ams1-local" || local["disk_gb"] != float64(40) {
 		t.Errorf("host-local create: host_id %v, pool %v, disk %v, want IKVM-AMS1-01, ams1-local, 40", local["host_id"], local["storage_pool_id"], local["disk_gb"])
@@ -510,7 +469,6 @@ func TestFakeAPI_HostPlacementAndHostLocalPools(t *testing.T) {
 		t.Errorf("host_id = %v and %v, want IKVM-AMS1-02 and null", other["host_id"], plain["host_id"])
 	}
 
-	// A pinned instance is not resized in place; one on no named host is.
 	pinnedID, plainID := other["id"].(string), plain["id"].(string)
 	runVm(t, f, "good-key", pinnedID)
 	runVm(t, f, "good-key", plainID)

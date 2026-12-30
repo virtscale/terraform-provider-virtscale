@@ -1,4 +1,3 @@
-# Without a name: the organization's default project.
 data "virtscale_project" "default" {}
 
 data "virtscale_project" "web" {

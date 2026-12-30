@@ -12,8 +12,6 @@ import (
 	rschema "github.com/hashicorp/terraform-plugin-framework/resource/schema"
 )
 
-// secretish names an attribute that holds a credential. An identifier (access_key_id, api_key_id) is the public half
-// of a key and is not one.
 func secretish(name string) bool {
 	if strings.HasSuffix(name, "_id") {
 		return false
@@ -26,13 +24,11 @@ func secretish(name string) bool {
 	return false
 }
 
-// schemaAttr is an attribute reduced to what the guard looks at: the three schema kinds have their own attribute types.
 type schemaAttr struct {
 	name      string
 	sensitive bool
 }
 
-// unprotected lists the attributes whose name says they hold a credential and which are not sensitive.
 func unprotected(where string, attrs []schemaAttr) []string {
 	var bad []string
 	for _, a := range attrs {
@@ -59,7 +55,6 @@ func dataSourceAttrs(s dsschema.Schema) []schemaAttr {
 	return out
 }
 
-// Every attribute that can hold a credential is sensitive, in every resource, data source and the provider block.
 func TestEveryCredentialAttributeIsSensitive(t *testing.T) {
 	ctx := context.Background()
 	p := New("test")()
@@ -91,7 +86,6 @@ func TestEveryCredentialAttributeIsSensitive(t *testing.T) {
 	}
 }
 
-// The guard has teeth: a schema with an unprotected credential is reported.
 func TestTheSchemaGuardCatchesAnUnprotectedCredential(t *testing.T) {
 	s := rschema.Schema{Attributes: map[string]rschema.Attribute{
 		"name":          rschema.StringAttribute{Computed: true},

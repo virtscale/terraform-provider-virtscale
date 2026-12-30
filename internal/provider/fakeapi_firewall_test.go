@@ -8,12 +8,6 @@ import (
 	"time"
 )
 
-// An instance's firewall (routes/compute.py, domain/compute/edge.py of s3-control-plane 87607618): PUT replaces the whole
-// set (the rows are written in the PUT's own transaction, the state is pending) and answers 202 with the instance and a
-// firewall.apply operation; GET shows those rows at once with the state of applying them (pending, applied, error).
-// (The FirewallOut docstring says "never the mid-flight one"; the code and the API's own test do not do that.) Shapes
-// are FirewallOut, FirewallRuleOut and VmAccepted of customer-v1.json.
-
 type wireFirewallRuleOut struct {
 	ID          string `json:"id"`
 	Direction   string `json:"direction"`
@@ -40,22 +34,21 @@ type wireFirewallRuleIn struct {
 	Description string `json:"description"`
 }
 
-// fakeFirewall is one instance's rule set and the state of applying it.
 type fakeFirewall struct {
 	rules     []wireFirewallRuleOut
 	state     string
 	err       *string
 	stepsLeft int
 	fail      bool
-	slow      int  // the next apply takes this many reads to finish (0: two)
-	stick     bool // the next apply never finishes ...
-	stuck     bool // ... because the worker gave up: no operation runs any more, so a new PUT is taken
+	slow      int
+	stick     bool
+	stuck     bool
 }
 
 type firewallState struct {
 	byVm    map[string]*fakeFirewall
 	ruleSeq int
-	puts    []string // the rule set of every PUT, as JSON
+	puts    []string
 	failNew bool
 }
 
@@ -71,37 +64,30 @@ func (f *fakeAPI) fw(id string) *fakeFirewall {
 	return fw
 }
 
-// FailFirewallApply makes the next firewall.apply of the instance end in state error.
 func (f *fakeAPI) FailFirewallApply(vmID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fw(vmID).fail = true
 }
 
-// StickFirewallPending makes the next firewall.apply of the instance stay in state pending for good: the worker gave up
-// on a precondition without touching the row, and no operation runs any more (so the next PUT is taken, not a 409).
 func (f *fakeAPI) StickFirewallPending(vmID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fw(vmID).stick = true
 }
 
-// SlowFirewallApply makes the next firewall.apply of the instance take that many reads (or refused PUTs) to finish.
 func (f *fakeAPI) SlowFirewallApply(vmID string, reads int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fw(vmID).slow = reads
 }
 
-// FinishFirewallApply lets the apply that is pending end at the next read (or refused PUT).
 func (f *fakeAPI) FinishFirewallApply(vmID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.fw(vmID).stepsLeft = 1
 }
 
-// FirewallRules is the rule set the API holds for an instance (the rows of the last PUT, whatever the state of applying
-// them), as "direction protocol min-max cidr" lines.
 func (f *fakeAPI) FirewallRules(vmID string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -112,7 +98,6 @@ func (f *fakeAPI) FirewallRules(vmID string) []string {
 	return out
 }
 
-// FirewallPuts is the number of PUTs the firewall routes have seen.
 func (f *fakeAPI) FirewallPuts() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -158,8 +143,6 @@ func (f *fakeAPI) getFirewall(rc *reqCtx, id string) {
 	rc.json(http.StatusOK, wireFirewallOut{VmID: id, State: fw.state, Error: fw.err, Rules: rules})
 }
 
-// putFirewall replaces the rule set: the whole body is validated first and every rule that fails is named
-// (422 invalid_rule with errors[]); the instance must exist; one apply at a time (409 operation_in_flight).
 func (f *fakeAPI) putFirewall(rc *reqCtx, id string) {
 	b := newBodyCheck(rc.r.Body)
 	var in []wireFirewallRuleIn
@@ -216,7 +199,7 @@ func (f *fakeAPI) putFirewall(rc *reqCtx, id string) {
 			if _, n, err := net.ParseCIDR(r.RemoteCIDR); err != nil || n.IP.To4() == nil {
 				field, sentence = "remote_cidr", fmt.Sprintf("%q is not a valid IPv4 CIDR", r.RemoteCIDR)
 			} else {
-				cidr = n.String() // host bits masked
+				cidr = n.String()
 			}
 		}
 		if sentence == "" && len([]rune(r.Description)) > 80 {
@@ -239,7 +222,7 @@ func (f *fakeAPI) putFirewall(rc *reqCtx, id string) {
 	}
 	fw := f.fw(id)
 	if fw.state == "pending" && !fw.stuck {
-		f.advanceFirewall(fw) // the operation goes on while the caller waits to ask again
+		f.advanceFirewall(fw)
 		rc.conflict("operation_in_flight", "another operation is already running for this instance")
 		return
 	}

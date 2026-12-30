@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// A 2xx answer with no body, or only null, on a call that expects one is an error: decoding it would hand back an
-// empty struct, so a create would "succeed" with a VM that has no id. A 204 with no body stays what it is on a call
-// that expects none (DeleteSshKey, DeleteProject).
 func TestEmptyBody_OnACallThatExpectsOneIsAnError(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -35,7 +32,6 @@ func TestEmptyBody_OnACallThatExpectsOneIsAnError(t *testing.T) {
 			if !strings.Contains(err.Error(), "empty") {
 				t.Errorf("error %q does not say the body was empty", err)
 			}
-			// The API answered 2xx, so it made the VM: the keyed create says how to find it.
 			if !strings.Contains(err.Error(), createRecoveryHint("")) {
 				t.Errorf("error %q lacks the create recovery hint", err)
 			}

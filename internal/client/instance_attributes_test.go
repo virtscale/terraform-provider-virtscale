@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// A create carries user_data and workload_type only when the caller set them: an empty value is left out of the body,
-// so a customer organization that asks for nothing sends nothing the API could refuse.
 func TestCreateVm_SendsUserDataAndWorkloadTypeOnlyWhenSet(t *testing.T) {
 	var body string
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -39,8 +37,6 @@ func TestCreateVm_SendsUserDataAndWorkloadTypeOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// The resize names the instance and sends exactly the two sizes the API takes; it carries an Idempotency-Key, so a lost
-// answer may be asked again, and it answers 202 with the instance and the operation.
 func TestResizeVm_SendsTheTwoSizesWithAKey(t *testing.T) {
 	var method, path, key, body string
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -69,8 +65,6 @@ func TestResizeVm_SendsTheTwoSizesWithAKey(t *testing.T) {
 	}
 }
 
-// A resize that is refused keeps the API's words, and a 503 not_ready (resizing is off for the organization) is sent
-// once, not retried.
 func TestResizeVm_NotReadyIsNotRetried(t *testing.T) {
 	calls := 0
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -89,8 +83,6 @@ func TestResizeVm_NotReadyIsNotRetried(t *testing.T) {
 	}
 }
 
-// The protection is a PUT of {"protected": bool}, keyed so that a lost answer may be asked again, and it answers 200
-// with the instance.
 func TestSetVmProtection_SendsAPut(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		var method, path, key, body string
@@ -119,7 +111,6 @@ func TestSetVmProtection_SendsAPut(t *testing.T) {
 	}
 }
 
-// VmOut's protected, workload_type and user_data_present are decoded.
 func TestVm_DecodesProtectionWorkloadTypeAndUserDataPresence(t *testing.T) {
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -135,7 +126,6 @@ func TestVm_DecodesProtectionWorkloadTypeAndUserDataPresence(t *testing.T) {
 	}
 }
 
-// A destroy that meets 409 vm_protected keeps the API's sentence and says what to change in the configuration.
 func TestAPIError_ProtectedInstanceSaysHowToLiftTheProtection(t *testing.T) {
 	err := (&APIError{Status: http.StatusConflict, Code: "vm_protected", Detail: "this VM is protected against deletion"}).Error()
 	for _, want := range []string{"this VM is protected against deletion", "set disable_api_termination = false and apply first"} {

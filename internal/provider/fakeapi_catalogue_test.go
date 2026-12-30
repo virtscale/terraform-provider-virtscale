@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// The catalogue and identity routes of the fake: GET /v1/me, regions, instance types and plans. Shapes are the
-// schemas MeOut, RegionOut, InstanceTypeOut and PlanOut of customer-v1.json; internal/contract checks them.
-
 type wireMeOrganization struct {
 	OrgID       string   `json:"org_id"`
 	Alias       *string  `json:"alias"`
@@ -103,7 +100,6 @@ func fakePlans() []wirePlanOut {
 	}
 }
 
-// serveMe is GET /v1/me: any authenticated key, no organization in the path, no permission needed.
 func (f *fakeAPI) serveMe(rc *reqCtx) {
 	f.mu.Lock()
 	f.calls = append(f.calls, "GET me")
@@ -142,13 +138,11 @@ func (f *fakeAPI) serveMe(rc *reqCtx) {
 	})
 }
 
-// keyMeta is what a key carries besides its scopes: the project it is restricted to and when it expires.
 type keyMeta struct {
 	projectID string
 	expires   time.Time
 }
 
-// AddRestrictedKey registers a key restricted to one project that expires at expires.
 func (f *fakeAPI) AddRestrictedKey(key, projectID string, expires time.Time, scopes ...string) {
 	f.AddKey(key, scopes...)
 	f.mu.Lock()
@@ -174,7 +168,6 @@ func (f *fakeAPI) listRegions(rc *reqCtx) {
 	rc.json(http.StatusOK, wireList[wireRegionOut]{Items: fakeRegions})
 }
 
-// listInstanceTypes is GET instance-types: the types in the API's order; region keeps those orderable there now.
 func (f *fakeAPI) listInstanceTypes(rc *reqCtx) {
 	region := rc.r.URL.Query().Get("region")
 	items := []wireInstanceTypeOut{}
@@ -190,8 +183,6 @@ func (f *fakeAPI) listPlans(rc *reqCtx) {
 	rc.json(http.StatusOK, wireList[wirePlanOut]{Items: fakePlans()})
 }
 
-// getLimits is GET compute/limits (LimitsOut): the grid the production API enforces, from config/compute-platform.yaml.
-// It needs no permission (permissions.py has no entry for it), so routePermissions has none either.
 func (f *fakeAPI) getLimits(rc *reqCtx) {
 	rc.json(http.StatusOK, map[string]any{
 		"vcpus_steps": []int{1, 2, 4, 8, 16, 32},

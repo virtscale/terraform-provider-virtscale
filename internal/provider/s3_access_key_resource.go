@@ -24,12 +24,10 @@ var (
 
 var errAccessKeyFailed = errors.New("access key entered a failed state")
 
-// S3AccessKeyResource implements virtscale_s3_access_key: an S3 credential for the organization's storage.
 type S3AccessKeyResource struct {
 	clientResource
 }
 
-// NewS3AccessKeyResource is the resource.Resource factory registered by the provider.
 func NewS3AccessKeyResource() resource.Resource {
 	return &S3AccessKeyResource{}
 }
@@ -42,13 +40,10 @@ type s3AccessKeyModel struct {
 	CreatedAt       types.String `tfsdk:"created_at"`
 }
 
-// Metadata sets the resource's type name to <provider type name>_s3_access_key.
 func (r *S3AccessKeyResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_s3_access_key"
 }
 
-// Schema declares the virtscale_s3_access_key attributes. There is nothing to configure: a key is minted, and revoked
-// when the resource is destroyed (replace_triggered_by rotates it).
 func (r *S3AccessKeyResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "An S3 access key for the organization's storage. The secret is returned exactly once, by the request " +
@@ -94,9 +89,6 @@ func applyAccessKey(model *s3AccessKeyModel, k *client.AccessKey) {
 	}
 }
 
-// Create mints the key with a fresh Idempotency-Key and keeps the secret from that one answer in the state at once. A
-// repeated request meets the stored replay, which has no secret: the key exists, so it is kept (to be revoked), and the
-// error says what happened. Then it waits until the key is active.
 func (r *S3AccessKeyResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan s3AccessKeyModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -155,8 +147,6 @@ func (r *S3AccessKeyResource) Create(ctx context.Context, req resource.CreateReq
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Read refreshes state from the API, keeping the secret the state holds. A key that is not listed any more, or that is
-// revoked, is removed from state.
 func (r *S3AccessKeyResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state s3AccessKeyModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -180,15 +170,12 @@ func (r *S3AccessKeyResource) Read(ctx context.Context, req resource.ReadRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update is never called: there is no attribute to change. It refreshes the computed values, if the framework asks.
 func (r *S3AccessKeyResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan s3AccessKeyModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete revokes the key and waits until it reads revoked. A key the API does not know any more, or that is already
-// revoked, is done; a key somebody else is revoking (409 access_key_already_revoking) is waited for until it reads revoked.
 func (r *S3AccessKeyResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state s3AccessKeyModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -204,14 +191,13 @@ func (r *S3AccessKeyResource) Delete(ctx context.Context, req resource.DeleteReq
 	if _, err := r.client.RevokeAccessKey(ctx, id, key); err != nil {
 		switch {
 		case client.IsNotFound(err, client.ResourceAccessKey):
-			return // the key is not listed any more: revoked already
+			return
 		case apiConflict(err, "access_key_already_revoked"):
-			return // the key is revoked already
+			return
 		case !apiConflict(err, "access_key_already_revoking"):
 			resp.Diagnostics.AddError("Unable to Revoke Access Key", apiErrorDetail(err))
 			return
 		}
-		// someone else is revoking the key: wait until it reads revoked
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
@@ -227,7 +213,6 @@ func (r *S3AccessKeyResource) Delete(ctx context.Context, req resource.DeleteReq
 	}
 }
 
-// ImportState imports by id, passthrough. The secret cannot be read back, so an imported key has none.
 func (r *S3AccessKeyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }

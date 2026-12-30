@@ -14,7 +14,6 @@ The size grid a new instance must sit on: the vCPU counts, and the memory and di
 ```terraform
 data "virtscale_compute_limits" "grid" {}
 
-# The grid a size must sit on; the instance's memory_mb is memory_gb times 1024.
 output "largest_size" {
   value = {
     vcpus     = max(data.virtscale_compute_limits.grid.vcpus_steps...)

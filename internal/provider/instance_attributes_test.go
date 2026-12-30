@@ -1,8 +1,5 @@
 package provider
 
-// The attributes virtscale_instance gained for internal VMs (P1, like aws_instance): user_data, workload_type,
-// disable_api_termination, a resize in place, and the computed values that stay known across an update.
-
 import (
 	"context"
 	"encoding/base64"
@@ -24,7 +21,6 @@ const (
 	protectionRoute = "PUT compute/instances/{vm_id}/protection"
 )
 
-// attrConfig is the instance "test" with the given sizes (raw sizes, so a type never fills them in) and extra lines.
 func attrConfig(fake *fakeAPI, name string, vcpus, memoryMB, diskGB int, extra string) string {
 	return testAccProviderBlock(fake) + fmt.Sprintf(`
 resource "virtscale_instance" "test" {
@@ -49,7 +45,6 @@ func expectAction(a plancheck.ResourceActionType) tfresource.ConfigPlanChecks {
 	return planAction(plancheck.ExpectResourceAction(instanceRes, a))
 }
 
-// stateID is the id of the instance in the state a check sees.
 func stateID(s *terraform.State) (string, error) {
 	rs := s.RootModule().Resources[instanceRes]
 	if rs == nil {
@@ -57,8 +52,6 @@ func stateID(s *terraform.State) (string, error) {
 	}
 	return rs.Primary.ID, nil
 }
-
-// --- user_data ---------------------------------------------------------------------------------------------------
 
 func TestInstanceSchema_UserDataIsSensitive(t *testing.T) {
 	var rs resource.SchemaResponse
@@ -69,8 +62,6 @@ func TestInstanceSchema_UserDataIsSensitive(t *testing.T) {
 	}
 }
 
-// user_data is cloud-init text, sent as standard base64, kept in state as configured and never read back. Another
-// value is another first boot, so it replaces the instance. An import has nothing to read it from and leaves it null.
 func TestAccInstanceResource_UserDataIsSentAsBase64AndNeverReadBack(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	const text = "#cloud-config\npackages:\n  - htop\n"
@@ -104,7 +95,7 @@ func TestAccInstanceResource_UserDataIsSentAsBase64AndNeverReadBack(t *testing.T
 				Config: cfg(text),
 				Check:  tfresource.ComposeAggregateTestCheckFunc(tfresource.TestCheckResourceAttr(instanceRes, "user_data", text), sentIs(text, 1)),
 			},
-			{ // A refresh keeps what was configured: Read never touches it.
+			{
 				Config: cfg(text),
 				Check:  tfresource.TestCheckResourceAttr(instanceRes, "user_data", text),
 			},
@@ -129,8 +120,6 @@ func TestAccInstanceResource_UserDataIsSentAsBase64AndNeverReadBack(t *testing.T
 	})
 }
 
-// The API takes at most 32 KiB once decoded, an empty value is no payload: both are refused at plan time, before
-// anything is sent. Exactly 32 KiB is fine.
 func TestAccInstanceResource_UserDataSizeIsCheckedAtPlanTime(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	cfg := func(ud string) string {
@@ -145,8 +134,6 @@ func TestAccInstanceResource_UserDataSizeIsCheckedAtPlanTime(t *testing.T) {
 			{Config: cfg(strings.Repeat("a", 32*1024+1)), ExpectError: wrapSafe("32 KiB")},
 			{Config: cfg(""), ExpectError: wrapSafe("at least 1")},
 			{
-				// CreateCount only counts creates the fake accepted, which would also hide a request the fake refused: the POSTs
-				// that reached the route are what proves the plan-time validator, not the API, turned the two values away.
 				PreConfig: func() {
 					if n := fake.CallCount("POST compute/instances"); n != 0 {
 						t.Fatalf("POST compute/instances calls = %d after the two refused values, want 0: they must be refused at plan time, not by the API", n)
@@ -167,7 +154,6 @@ func TestAccInstanceResource_UserDataSizeIsCheckedAtPlanTime(t *testing.T) {
 	})
 }
 
-// A deployment with cloud-init switched off answers 503 not_ready: shown with the API's words and sent once.
 func TestAccInstanceResource_UserDataSwitchedOffIsShownAndNotRetried(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetUserDataOff(true)
@@ -185,9 +171,6 @@ func TestAccInstanceResource_UserDataSwitchedOffIsShownAndNotRetried(t *testing.
 	}
 }
 
-// --- workload_type -----------------------------------------------------------------------------------------------
-
-// workload_type is read from the API: "customer" when nothing is configured, and the same value configured is no change.
 func TestAccInstanceResource_WorkloadTypeDefaultsToCustomerAndIsReadBack(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -209,8 +192,6 @@ func TestAccInstanceResource_WorkloadTypeDefaultsToCustomerAndIsReadBack(t *test
 	})
 }
 
-// "infra" selects VirtScale's own hardware: only an internal organization may ask for it, a customer organization is
-// refused with the API's 422 workload_not_allowed. A change of the value replaces the instance.
 func TestAccInstanceResource_InfraWorkloadIsForInternalOrganizations(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	infra := attrConfig(fake, "wl-infra", 1, 1024, 10, `workload_type = "infra"`)
@@ -251,10 +232,6 @@ func TestAccInstanceResource_WorkloadTypeMustBeCustomerOrInfra(t *testing.T) {
 	}
 }
 
-// --- disable_api_termination -----------------------------------------------------------------------------------
-
-// Set on create it protects the instance once it runs; a destroy is then refused with the way out and not lifted for
-// the user; lifting the protection is an in-place update, and then the destroy works.
 func TestAccInstanceResource_DisableApiTerminationProtectsAndRefusesTheDestroy(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var id string
@@ -280,7 +257,7 @@ func TestAccInstanceResource_DisableApiTerminationProtectsAndRefusesTheDestroy(t
 					},
 				),
 			},
-			{ // The destroy is refused with the API's sentence and the way out; nothing is lifted for the user.
+			{
 				Config:      attrConfig(fake, "protected", 1, 1024, 10, "disable_api_termination = true"),
 				Destroy:     true,
 				ExpectError: wrapSafeInOrder("vm_protected", "set disable_api_termination = false and apply first"),
@@ -311,7 +288,6 @@ func TestAccInstanceResource_DisableApiTerminationProtectsAndRefusesTheDestroy(t
 	})
 }
 
-// Unset it is the API's value, false; it switches on in place; a change made outside Terraform is read and put back.
 func TestAccInstanceResource_DisableApiTerminationDefaultsToFalseAndChangesInPlace(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var id string
@@ -345,7 +321,7 @@ func TestAccInstanceResource_DisableApiTerminationDefaultsToFalseAndChangesInPla
 					return nil
 				},
 			},
-			{ // Lifted outside Terraform: the refresh reads it, and the apply puts it back.
+			{
 				PreConfig:        func() { fake.Protect(id, false) },
 				Config:           on,
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
@@ -361,8 +337,6 @@ func TestAccInstanceResource_DisableApiTerminationDefaultsToFalseAndChangesInPla
 	})
 }
 
-// When the protection cannot be set after the create (the key may not change it), the instance is built and in the
-// state, unprotected, so a destroy or the next apply finds it; the error says what failed.
 func TestAccInstanceResource_AFailedProtectionKeepsTheInstanceInState(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -380,7 +354,7 @@ func TestAccInstanceResource_AFailedProtectionKeepsTheInstanceInState(t *testing
 				Config:      attrConfig(fake, "half", 1, 1024, 10, "disable_api_termination = true"),
 				ExpectError: wrapSafeInOrder("permission_denied", "built and is running", "not protected"),
 			},
-			{ // The tainted instance is replaced and the second try protects it.
+			{
 				Config: attrConfig(fake, "half", 1, 1024, 10, "disable_api_termination = true"),
 				Check:  tfresource.TestCheckResourceAttr(instanceRes, "disable_api_termination", "true"),
 			},
@@ -389,10 +363,6 @@ func TestAccInstanceResource_AFailedProtectionKeepsTheInstanceInState(t *testing
 	})
 }
 
-// --- resize in place -----------------------------------------------------------------------------------------------
-
-// A change of vcpus or memory_mb is one keyed resize of the same instance, never a replacement, and apply waits until
-// the instance reports the new size. disk_gb still replaces it. A hostname changed in the same apply goes through too.
 func TestAccInstanceResource_VcpusAndMemoryChangeInPlace(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var id string
@@ -434,12 +404,12 @@ func TestAccInstanceResource_VcpusAndMemoryChangeInPlace(t *testing.T) {
 					},
 				),
 			},
-			{ // Memory alone.
+			{
 				Config:           attrConfig(fake, "grow", 2, 4096, 10, ""),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check:            sameInstance(2, 4096, 2),
 			},
-			{ // A shrink, together with a hostname.
+			{
 				Config:           attrConfig(fake, "grow", 1, 1024, 10, `hostname = "grow.example.com"`),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check: tfresource.ComposeAggregateTestCheckFunc(
@@ -447,7 +417,7 @@ func TestAccInstanceResource_VcpusAndMemoryChangeInPlace(t *testing.T) {
 					tfresource.TestCheckResourceAttr(instanceRes, "hostname", "grow.example.com"),
 				),
 			},
-			{ // The disk cannot be resized: a bigger disk is a new instance, and no resize is asked for.
+			{
 				Config:           attrConfig(fake, "grow", 1, 1024, 20, `hostname = "grow.example.com"`),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionDestroyBeforeCreate),
 				Check: func(*terraform.State) error {
@@ -461,7 +431,6 @@ func TestAccInstanceResource_VcpusAndMemoryChangeInPlace(t *testing.T) {
 	})
 }
 
-// A stopped instance is resized stopped and stays stopped.
 func TestAccInstanceResource_AStoppedInstanceIsResizedAndStaysStopped(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var id string
@@ -485,8 +454,6 @@ func TestAccInstanceResource_AStoppedInstanceIsResizedAndStaysStopped(t *testing
 	})
 }
 
-// A resize the platform could not complete is reverted: the instance keeps its size, and apply fails with the
-// operation's class and detail. The next apply, when it works, resizes.
 func TestAccInstanceResource_AFailedResizeIsAnErrorAndKeepsTheSize(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var id string
@@ -516,8 +483,6 @@ func TestAccInstanceResource_AFailedResizeIsAnErrorAndKeepsTheSize(t *testing.T)
 	})
 }
 
-// Where resizing is switched off for the organization the API answers 503 not_ready: the error says so, the request
-// is sent once, and the instance is left as it was.
 func TestAccInstanceResource_ResizeSwitchedOffIsShownAndNotRetried(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -540,9 +505,6 @@ func TestAccInstanceResource_ResizeSwitchedOffIsShownAndNotRetried(t *testing.T)
 	}
 }
 
-// --- computed values that stay known ---------------------------------------------------------------------------------
-
-// An in-place hostname change plans image_name and private_ipv4 as the values they have, not as known after apply.
 func TestAccInstanceResource_AnInPlaceChangeKeepsImageNameAndPrivateIPKnown(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -564,10 +526,6 @@ func TestAccInstanceResource_AnInPlaceChangeKeepsImageNameAndPrivateIPKnown(t *t
 	})
 }
 
-// --- the fake itself -----------------------------------------------------------------------------------------------
-
-// The fake's resize, protection and operation routes follow the API: refusals in its order, 202 with an operation that
-// finishes, 200 with the instance for the protection.
 func TestFakeAPI_ResizeAndProtectionRoutes(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	id := createVmVia(t, f, "good-key", testValidVmJS).get("vm")["id"].(string)
@@ -621,8 +579,6 @@ func TestFakeAPI_ResizeAndProtectionRoutes(t *testing.T) {
 	}
 }
 
-// user_data is accepted as standard base64 (its presence is reported, never the value), and an internal organization
-// may ask for infra.
 func TestFakeAPI_UserDataAndInfraWorkload(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	body := func(extra string) string {

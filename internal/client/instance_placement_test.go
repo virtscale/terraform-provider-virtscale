@@ -1,7 +1,5 @@
 package client
 
-// What a create sends and a read returns for host placement (host_id), and the hints of its refusals (Track C, P1).
-
 import (
 	"context"
 	"io"
@@ -11,8 +9,6 @@ import (
 	"testing"
 )
 
-// host_id is in the body only when the caller named a host: an organization that does not ask sends nothing the API
-// could refuse (a customer organization is refused any value, 422 host_placement_not_allowed).
 func TestCreateVm_SendsHostIDOnlyWhenSet(t *testing.T) {
 	var body string
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +37,6 @@ func TestCreateVm_SendsHostIDOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// VmOut.host_id is the host the instance was placed on, or null: a string pointer, nil when the API sends null.
 func TestVm_DecodesHostID(t *testing.T) {
 	c, _, _ := newScriptedClient(t,
 		jsonStep(http.StatusOK, `{"id":"vm-1","host_id":"IKVM-AMS1-01","addresses":[]}`),
@@ -61,7 +56,6 @@ func TestVm_DecodesHostID(t *testing.T) {
 	}
 }
 
-// Each refusal keeps the API's own sentence and adds the next step; the codes are matched, whatever the status says.
 func TestAPIError_PlacementRefusalsSayWhatToChange(t *testing.T) {
 	for _, tc := range []struct {
 		status int
@@ -89,8 +83,6 @@ func TestAPIError_PlacementRefusalsSayWhatToChange(t *testing.T) {
 	}
 }
 
-// network_interfaces is in the body only when the caller gave entries; entry i is interface i, an empty value is left
-// out (the platform's choice) and source_dest_check is always said.
 func TestCreateVm_SendsNetworkInterfacesOnlyWhenSet(t *testing.T) {
 	var body string
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +113,6 @@ func TestCreateVm_SendsNetworkInterfacesOnlyWhenSet(t *testing.T) {
 	}
 }
 
-// VmOut.network_interfaces is what the create asked for, one entry per interface, or null.
 func TestVm_DecodesNetworkInterfaces(t *testing.T) {
 	c, _, _ := newScriptedClient(t,
 		jsonStep(http.StatusOK, `{"id":"vm-1","addresses":[],"network_interfaces":[{"private_ip":"10.20.30.40","mac_address":null,"secondary_private_ips":["10.20.30.41","10.20.30.42"],"source_dest_check":false}]}`),

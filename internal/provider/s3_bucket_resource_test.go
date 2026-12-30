@@ -9,10 +9,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// Acceptance tests of virtscale_s3_bucket against the fake (TF_ACC=1). A bucket is created, resized and deleted
-// asynchronously; deleting is a soft delete with a retention window, so a destroyed bucket stays on the API as
-// deleting_soft.
-
 func bucketConfig(fake *fakeAPI, extra string) string {
 	return testAccProviderBlock(fake) + `
 resource "virtscale_s3_bucket" "test" {
@@ -74,7 +70,7 @@ resource "virtscale_s3_bucket" "test" {
 				),
 			},
 			{Config: provider("  versioning = true\n  max_size_bytes = 1073741824\n  max_objects = 1000\n"), PlanOnly: true},
-			{ // The quota changes in place; a dimension that is removed from the configuration is cleared with a null.
+			{
 				Config: provider("  versioning = true\n  max_size_bytes = 2147483648\n"),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction("virtscale_s3_bucket.test", plancheck.ResourceActionUpdate),
@@ -87,7 +83,7 @@ resource "virtscale_s3_bucket" "test" {
 					return nil
 				},
 			},
-			{ // Versioning cannot be changed after creation, and a replacement would meet its own name: refused at plan time.
+			{
 				Config:      provider("  versioning = false\n  max_size_bytes = 2147483648\n"),
 				ExpectError: wrapSafeInOrder("Versioning cannot be changed", "another name"),
 			},
@@ -124,7 +120,7 @@ resource "virtscale_s3_bucket" "test" {
 				return nil
 			}},
 			{Config: config("false"), Destroy: true, ExpectError: wrapSafeInOrder("409 bucket_not_empty", "force=true")},
-			{ // force_destroy is the provider's own: changing it calls no API.
+			{
 				Config: config("true"),
 				Check: func(*terraform.State) error {
 					if len(fake.BucketDeletes()) != 1 {
@@ -206,7 +202,7 @@ resource "virtscale_s3_bucket" "two" {
 }
 
 func TestAccS3BucketResource_AKeyWithoutTheStorageScopeIsToldSo(t *testing.T) {
-	fake := newFakeAPI(t, "test-api-key", testOrgID) // compute:write and network:write
+	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
@@ -241,8 +237,6 @@ func TestAccS3BucketResource_VanishedOutOfBandIsRecreated(t *testing.T) {
 	})
 }
 
-// A bucket that was deleted elsewhere reads as gone, so the plan creates it again; but its name stays taken for the
-// retention window, and the API's refusal is shown with its code.
 func TestAccS3BucketResource_ASoftDeletedBucketKeepsItsNameForTheRetentionWindow(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.AddKey("storage", "storage:write")
@@ -265,7 +259,6 @@ func TestAccS3BucketResource_ASoftDeletedBucketKeepsItsNameForTheRetentionWindow
 	})
 }
 
-// A 404 about the organization is not a 404 about the bucket: it stays in state, and the error is shown.
 func TestAccS3BucketResource_WrongOrganizationKeepsTheResourceInState(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.AddKey("storage", "storage:write")

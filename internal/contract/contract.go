@@ -1,7 +1,3 @@
-// Package contract checks traffic against the OpenAPI document of the customer API (customer-v1.json, vendored from
-// s3-control-plane; see SOURCE). The provider has no generated client yet (D12), so this is what keeps its hand-written
-// client and the fake API of its tests honest: a route, a request body or a response the contract does not have is a
-// problem. It is used by tests only.
 package contract
 
 import (
@@ -26,23 +22,21 @@ const resourceURL = "customer-v1.json"
 type operation struct {
 	method, template string
 	re               *regexp.Regexp
-	literal          int // characters of the template that are not parameters: the most specific template wins
+	literal          int
 	deprecated       bool
 	raw              map[string]any
 }
 
-// Spec is the loaded document.
 type Spec struct {
 	doc      map[string]any
 	compiler *jsonschema.Compiler
 	ops      []*operation
-	mu       sync.Mutex // the compiler and its cache are not safe for the fake API's concurrent requests
+	mu       sync.Mutex
 	schemas  map[string]*jsonschema.Schema
 }
 
 var paramRE = regexp.MustCompile(`\{[^}]+\}`)
 
-// Load parses the embedded document.
 func Load() (*Spec, error) {
 	parsed, err := jsonschema.UnmarshalJSON(bytes.NewReader(specJSON))
 	if err != nil {
@@ -53,7 +47,7 @@ func Load() (*Spec, error) {
 		return nil, fmt.Errorf("contract: customer-v1.json is not an object")
 	}
 	c := jsonschema.NewCompiler()
-	c.DefaultDraft(jsonschema.Draft2020) // OpenAPI 3.1 schemas are JSON Schema 2020-12
+	c.DefaultDraft(jsonschema.Draft2020)
 	c.AssertFormat()
 	if err := c.AddResource(resourceURL, doc); err != nil {
 		return nil, fmt.Errorf("contract: add resource: %w", err)
@@ -93,7 +87,6 @@ func isHTTPMethod(m string) bool {
 	return false
 }
 
-// HasOperation reports whether "METHOD /template" is in the contract.
 func (s *Spec) HasOperation(key string) bool {
 	method, template, _ := strings.Cut(key, " ")
 	for _, o := range s.ops {
@@ -113,9 +106,6 @@ func (s *Spec) find(method, path string) *operation {
 	return nil
 }
 
-// Check validates one exchange: the route and method, the request body (when there is one), the answer's status and
-// its body. contentType is the answer's Content-Type. It returns what does not conform, one line each; none means it
-// conforms. Query strings are not part of path.
 func (s *Spec) Check(method, path string, reqBody []byte, status int, contentType string, respBody []byte) []string {
 	path, _, _ = strings.Cut(path, "?")
 	o := s.find(strings.ToUpper(method), path)
@@ -164,7 +154,6 @@ func (s *Spec) Check(method, path string, reqBody []byte, status int, contentTyp
 	return problems
 }
 
-// resolve follows a $ref into components and returns the object and its pointer.
 func (s *Spec) resolve(v any, ptr string) (map[string]any, string) {
 	for i := 0; i < 8; i++ {
 		obj, ok := v.(map[string]any)
@@ -195,8 +184,6 @@ func (s *Spec) lookup(ptr string) any {
 	return cur
 }
 
-// schemaLocation is the pointer of the schema obj (found at base) declares for content type ct; a JSON content type
-// that is not listed (application/problem+json) falls back to application/json. "" when there is none.
 func (s *Spec) schemaLocation(obj map[string]any, base, ct string) string {
 	content, _ := obj["content"].(map[string]any)
 	if _, ok := content[ct]; !ok {
@@ -231,7 +218,7 @@ func (s *Spec) validate(what, loc string, body []byte) []string {
 	if err := sch.Validate(value); err != nil {
 		msg := err.Error()
 		if _, rest, found := strings.Cut(msg, "\n"); found {
-			msg = strings.TrimSpace(rest) // the first line only repeats the schema's location
+			msg = strings.TrimSpace(rest)
 		}
 		if len(msg) > 700 {
 			msg = msg[:700] + "..."
@@ -241,7 +228,6 @@ func (s *Spec) validate(what, loc string, body []byte) []string {
 	return nil
 }
 
-// escapeToken makes a pointer token (a path template, a content type) safe for a JSON pointer inside a URL fragment.
 func escapeToken(s string) string {
 	return url.PathEscape(strings.NewReplacer("~", "~0", "/", "~1").Replace(s))
 }
