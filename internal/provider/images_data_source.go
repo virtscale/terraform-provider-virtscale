@@ -12,31 +12,25 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/client"
 )
 
-// Ensure ImagesDataSource satisfies the expected data source interfaces.
 var (
 	_ datasource.DataSource              = &ImagesDataSource{}
 	_ datasource.DataSourceWithConfigure = &ImagesDataSource{}
 )
 
-// ImagesDataSource implements the virtscale_images data source.
 type ImagesDataSource struct {
 	client *client.Client
 }
 
-// NewImagesDataSource is the datasource.DataSource factory registered by the
-// provider.
 func NewImagesDataSource() datasource.DataSource {
 	return &ImagesDataSource{}
 }
 
-// imagesDataSourceModel mirrors the virtscale_images schema.
 type imagesDataSourceModel struct {
 	ID     types.String `tfsdk:"id"`
 	Region types.String `tfsdk:"region"`
 	Images []imageModel `tfsdk:"images"`
 }
 
-// imageModel mirrors one entry of the images list.
 type imageModel struct {
 	ID        types.String `tfsdk:"id"`
 	Name      types.String `tfsdk:"name"`
@@ -46,12 +40,10 @@ type imageModel struct {
 	MinRAMMB  types.Int64  `tfsdk:"min_ram_mb"`
 }
 
-// Metadata sets the data source's type name to <provider type name>_images.
 func (d *ImagesDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_images"
 }
 
-// Schema declares the virtscale_images attributes.
 func (d *ImagesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "The catalogue of images available to boot a virtscale_instance from, in a given region.",
@@ -100,7 +92,6 @@ func (d *ImagesDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 	}
 }
 
-// Configure receives the shared *client.Client the provider built.
 func (d *ImagesDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
@@ -117,8 +108,6 @@ func (d *ImagesDataSource) Configure(_ context.Context, req datasource.Configure
 	d.client = c
 }
 
-// Read lists images for region and sets the result, sorted by name for a
-// deterministic plan.
 func (d *ImagesDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var data imagesDataSourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)

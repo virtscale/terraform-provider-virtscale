@@ -11,9 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// Acceptance tests of virtscale_vpc against the fake (TF_ACC=1). A VPC is built and deleted asynchronously, so the
-// resource waits for status active, and on destroy until the VPC is gone.
-
 func vpcConfig(fake *fakeAPI, name string, extra string) string {
 	return testAccProviderBlock(fake) + fmt.Sprintf(`
 data "virtscale_project" "default" {}
@@ -49,7 +46,7 @@ func TestAccVpcResource_Lifecycle(t *testing.T) {
 			if err := checkVpcsGone(fake)(s); err != nil {
 				return err
 			}
-			if keys := fake.ProjectIdempotencyKeys(); len(keys) != 2 { // the create, and the delete
+			if keys := fake.ProjectIdempotencyKeys(); len(keys) != 2 {
 				return fmt.Errorf("the create and the delete sent %d Idempotency-Keys, want 2", len(keys))
 			}
 			return nil
@@ -64,7 +61,7 @@ func TestAccVpcResource_Lifecycle(t *testing.T) {
 					resource.TestCheckResourceAttr("virtscale_vpc.test", "status", "active"),
 					resource.TestCheckResourceAttr("virtscale_vpc.test", "prefix_length", "22"),
 					resource.TestCheckResourceAttr("virtscale_vpc.test", "is_default", "false"),
-					resource.TestCheckResourceAttr("virtscale_vpc.test", "internet_egress", "false"), // only the default VPC has a gateway
+					resource.TestCheckResourceAttr("virtscale_vpc.test", "internet_egress", "false"),
 					resource.TestCheckResourceAttrSet("virtscale_vpc.test", "cidr"),
 					resource.TestCheckResourceAttrSet("virtscale_vpc.test", "vrn"),
 					func(s *terraform.State) error {
@@ -79,11 +76,11 @@ func TestAccVpcResource_Lifecycle(t *testing.T) {
 					},
 				),
 			},
-			{ // Nothing to change: the second plan is empty.
+			{
 				Config:   vpcConfig(fake, "net-a", `  description = "first"`+"\n"),
 				PlanOnly: true,
 			},
-			{ // Imported as <project id>/<vpc id>.
+			{
 				ResourceName:      "virtscale_vpc.test",
 				ImportState:       true,
 				ImportStateVerify: true,
@@ -176,12 +173,12 @@ func TestAccVpcResource_DestroyWaitsUntilTheVpcIsGoneAndShowsARefusal(t *testing
 				fake.MakeVpcNotEmpty(id, true)
 				return nil
 			}},
-			{ // With subnets on it the delete is refused, and the API's code is shown.
+			{
 				Config:      config,
 				Destroy:     true,
 				ExpectError: wrapSafeInOrder("409 vpc_not_empty", "subnets still hang off this VPC"),
 			},
-			{ // Once the subnets are gone the destroy goes through and waits for the VPC to disappear.
+			{
 				PreConfig: func() { fake.MakeVpcNotEmpty(id, false) },
 				Config:    config,
 				Destroy:   true,
@@ -219,7 +216,6 @@ func regexpEnding(suffix string) *regexp.Regexp {
 	return regexp.MustCompile(regexp.QuoteMeta(suffix) + `$`)
 }
 
-// A 404 about the project is not a 404 about the VPC: the VPC stays in state, and the error is shown.
 func TestAccVpcResource_AMissingProjectKeepsTheResourceInState(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := vpcConfig(fake, "net-i", "")

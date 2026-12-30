@@ -30,12 +30,10 @@ var (
 
 var errBucketBuildFailed = errors.New("bucket entered a failed state")
 
-// S3BucketResource implements virtscale_s3_bucket: an object-storage bucket and its own size and object ceilings.
 type S3BucketResource struct {
 	clientResource
 }
 
-// NewS3BucketResource is the resource.Resource factory registered by the provider.
 func NewS3BucketResource() resource.Resource {
 	return &S3BucketResource{}
 }
@@ -51,14 +49,10 @@ type s3BucketModel struct {
 	CreatedAt    types.String `tfsdk:"created_at"`
 }
 
-// Metadata sets the resource's type name to <provider type name>_s3_bucket.
 func (r *S3BucketResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_s3_bucket"
 }
 
-// bucketNameValidator is the API's bucket name rule (domain/naming.py), in the API's order and with its sentences: 3 to 63
-// characters, no dots, no two hyphens in a row, lower-case letters, digits and hyphens starting and ending with a letter or
-// digit, and not a name or prefix the platform keeps for itself.
 type bucketNameValidator struct{}
 
 var (
@@ -105,7 +99,6 @@ func (bucketNameValidator) ValidateString(_ context.Context, req validator.Strin
 	}
 }
 
-// atLeastOneValidator refuses an integer below one: the API takes no zero or negative ceiling.
 type atLeastOneValidator struct{}
 
 func (atLeastOneValidator) Description(context.Context) string { return "at least 1" }
@@ -123,7 +116,6 @@ func (atLeastOneValidator) ValidateInt64(_ context.Context, req validator.Int64R
 	}
 }
 
-// Schema declares the virtscale_s3_bucket attributes.
 func (r *S3BucketResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "An object-storage bucket. It is created, resized and deleted asynchronously: apply waits until the " +
@@ -182,7 +174,6 @@ func nullableInt(p *int64) types.Int64 {
 	return types.Int64Value(*p)
 }
 
-// applyBucket copies what the API says about the bucket into model. force_destroy is the provider's own and stays.
 func applyBucket(model *s3BucketModel, b *client.Bucket) {
 	model.ID = types.StringValue(b.ID)
 	model.Name = types.StringValue(b.Name)
@@ -196,7 +187,6 @@ func applyBucket(model *s3BucketModel, b *client.Bucket) {
 	}
 }
 
-// bucketGone is a state in which the bucket is deleted as far as a configuration is concerned.
 func bucketGone(state string) bool {
 	switch state {
 	case "deleting_soft", "purging", "purged", "deleted":
@@ -205,13 +195,11 @@ func bucketGone(state string) bool {
 	return false
 }
 
-// apiConflict reports whether err is a 409 with the given code.
 func apiConflict(err error, code string) bool {
 	var apiErr *client.APIError
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == code
 }
 
-// quotaChange is the PUT that takes the bucket from have to want; changed is false when they are the same.
 func quotaChange(haveSize, haveObjects, wantSize, wantObjects types.Int64) (client.BucketQuotaChange, bool) {
 	var change client.BucketQuotaChange
 	if !wantSize.Equal(haveSize) {
@@ -231,9 +219,6 @@ func quotaChange(haveSize, haveObjects, wantSize, wantObjects types.Int64) (clie
 	return change, change.SizeSet || change.ObjectsSet
 }
 
-// ModifyPlan refuses a change of versioning: the API cannot change it, and the replacement a plan would otherwise make
-// soft-deletes the bucket (cutting access to it) while its name stays taken for the retention window, so the new bucket
-// could not be created under the same name.
 func (r *S3BucketResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
@@ -241,7 +226,6 @@ func (r *S3BucketResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 	var plan, state s3BucketModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
-	// A new name is a new bucket: the replacement the name makes can take any versioning.
 	if resp.Diagnostics.HasError() || plan.Versioning.IsUnknown() || plan.Versioning.Equal(state.Versioning) || !plan.Name.Equal(state.Name) {
 		return
 	}
@@ -250,12 +234,8 @@ func (r *S3BucketResource) ModifyPlan(ctx context.Context, req resource.ModifyPl
 			"purged, so a bucket of the same name could not be created. Create a bucket under another name (and move the objects) instead.")
 }
 
-// inFlightRetries is how often a change of a bucket is repeated while the API says another operation runs for it: the
-// executor makes the bucket active a moment before it marks the create done, and a ceiling that was just set is applied
-// by an operation of its own.
 const inFlightRetries = 12
 
-// retryWhileInFlight repeats fn, waiting pollInterval between the tries, while it fails with 409 operation_in_flight.
 func retryWhileInFlight(ctx context.Context, fn func() error) error {
 	var err error
 	for attempt := 0; attempt <= inFlightRetries; attempt++ {
@@ -271,8 +251,6 @@ func retryWhileInFlight(ctx context.Context, fn func() error) error {
 	return err
 }
 
-// Create asks for the bucket with a fresh Idempotency-Key, keeps what it knows in the state at once so that a failed
-// build can still be destroyed, waits until the bucket is active, and then sets the ceilings that were configured.
 func (r *S3BucketResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan s3BucketModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -290,7 +268,7 @@ func (r *S3BucketResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 	wantSize, wantObjects := plan.MaxSizeBytes, plan.MaxObjects
-	applyBucket(&plan, b) // the state holds what the API holds (no ceilings yet); the configured ones follow
+	applyBucket(&plan, b)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -332,8 +310,6 @@ func (r *S3BucketResource) Create(ctx context.Context, req resource.CreateReques
 			_, e := r.client.SetBucketQuota(ctx, b.ID, change, quotaKey)
 			return e
 		}); err != nil {
-			// The bucket exists and has no ceilings: the state says so. Terraform taints a resource whose create failed, and a
-			// replacement would meet the soft-deleted bucket's name.
 			resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 			resp.Diagnostics.AddError("Unable to Set the Bucket's Ceilings", apiErrorDetail(err)+
 				". The bucket was created and is in the state without ceilings, tainted by this error: its name would stay taken after a "+
@@ -345,8 +321,6 @@ func (r *S3BucketResource) Create(ctx context.Context, req resource.CreateReques
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Read refreshes state from the API. The bucket 404, or a bucket that has been deleted, removes the resource from
-// state; any other 404 is an error.
 func (r *S3BucketResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state s3BucketModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -370,8 +344,6 @@ func (r *S3BucketResource) Read(ctx context.Context, req resource.ReadRequest, r
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update changes the ceilings in place, with one PUT of the dimensions that differ (a dimension that was removed from the
-// configuration is cleared). force_destroy is the provider's own: changing it calls nothing.
 func (r *S3BucketResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state s3BucketModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -401,13 +373,10 @@ func (r *S3BucketResource) Update(ctx context.Context, req resource.UpdateReques
 	}
 	wantSize, wantObjects := plan.MaxSizeBytes, plan.MaxObjects
 	applyBucket(&plan, b)
-	plan.MaxSizeBytes, plan.MaxObjects = wantSize, wantObjects // what was asked: the API holds it as the desired quota
+	plan.MaxSizeBytes, plan.MaxObjects = wantSize, wantObjects
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete soft-deletes the bucket. A bucket that holds objects is refused with 409 bucket_not_empty unless force_destroy
-// acknowledges it. A bucket the API does not know any more is gone already, and a 409 bucket_already_deleting says it is
-// already being deleted: the destroy waits until it reads gone.
 func (r *S3BucketResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state s3BucketModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -425,9 +394,7 @@ func (r *S3BucketResource) Delete(ctx context.Context, req resource.DeleteReques
 	})
 	switch {
 	case err == nil || client.IsNotFound(err, client.ResourceBucket):
-		// gone already
 	case apiConflict(err, "bucket_already_deleting"):
-		// someone else deleted the bucket: wait until it reads gone
 		waitCtx, cancel := context.WithTimeout(ctx, deleteTimeout)
 		defer cancel()
 		if _, waitErr := r.client.WaitBucket(waitCtx, state.ID.ValueString(), pollInterval, func(b *client.Bucket) (bool, error) {
@@ -446,7 +413,6 @@ func (r *S3BucketResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 }
 
-// ImportState imports by id, passthrough.
 func (r *S3BucketResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }

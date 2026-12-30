@@ -1,21 +1,5 @@
 package provider
 
-// Live acceptance test for virtscale_ssh_key.
-//
-// The proof is the resource's whole lifecycle: an apply imports one freshly
-// generated ed25519 key, a second plan is empty, the key imports again by its
-// id, and destroy removes it. The key, its fingerprint and its canonical text
-// are computed by the test itself, so the checks do not trust the API's own
-// arithmetic.
-//
-// To run it against a real API, set all five variables and run the test:
-// TF_ACC=1, VIRTSCALE_LIVE=1, VIRTSCALE_API_KEY, VIRTSCALE_ORGANIZATION and
-// VIRTSCALE_ENDPOINT. Without them it skips (see liveSshKeyEnv).
-//
-// The same code runs in CI against the in-process fake: the "AgainstTheFake"
-// callers exercise the lifecycle proof and the live proof body respectively,
-// so a mistake in this file is caught without a real API.
-
 import (
 	"context"
 	"crypto/ed25519"
@@ -39,18 +23,13 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/client"
 )
 
-// liveSshKey is one throwaway key generated for a lifecycle proof. The private
-// half is discarded; only these texts are kept.
 type liveSshKey struct {
-	name          string // "tf-live-" and 8 random lowercase hex characters
-	configText    string // the text the configuration holds: type, blob, comment, newline
-	canonicalText string // the API's stored form: "<type> <base64>"
-	fingerprint   string // "SHA256:" plus the unpadded base64 of the blob's SHA-256
+	name          string
+	configText    string
+	canonicalText string
+	fingerprint   string
 }
 
-// newLiveSshKey generates a fresh ed25519 key and the texts and fingerprint
-// that go with it. The wire blob is built by hand: the type name and the
-// 32-byte public key, each as a uint32 big-endian length followed by its bytes.
 func newLiveSshKey(t *testing.T) liveSshKey {
 	t.Helper()
 
@@ -83,10 +62,6 @@ func newLiveSshKey(t *testing.T) liveSshKey {
 	}
 }
 
-// runSshKeyLifecycleProof runs the three steps of the proof against whatever
-// providerBlock configures: create, an empty second plan, and import by id.
-// terraform-plugin-testing destroys everything afterwards and calls
-// destroyCheck.
 func runSshKeyLifecycleProof(t *testing.T, providerBlock string, destroyCheck resource.TestCheckFunc) {
 	t.Helper()
 
@@ -106,22 +81,16 @@ func runSshKeyLifecycleProof(t *testing.T, providerBlock string, destroyCheck re
 					resource.TestCheckResourceAttr(sshKeyAddr, "name", key.name),
 					resource.TestCheckResourceAttr(sshKeyAddr, "key_type", "ssh-ed25519"),
 					resource.TestCheckResourceAttr(sshKeyAddr, "fingerprint", key.fingerprint),
-					// The state keeps the configuration's text, comment and newline included.
 					resource.TestCheckResourceAttr(sshKeyAddr, "public_key", key.configText),
 				),
 			},
 			{
-				// The same configuration again: an empty plan is the explicit proof
-				// that nothing about the key drifted.
 				Config: config,
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 				},
 			},
 			{
-				// Import by the id in the state. public_key is not compared: the state
-				// holds the configuration text with its comment and newline, the API
-				// the canonical "<type> <base64>" form.
 				ResourceName:            sshKeyAddr,
 				ImportState:             true,
 				ImportStateVerify:       true,
@@ -137,8 +106,6 @@ func runSshKeyLifecycleProof(t *testing.T, providerBlock string, destroyCheck re
 					if a["id"] == "" {
 						return fmt.Errorf("the imported state has no id")
 					}
-					// Read's own mapping, against what the test generated (ImportStateVerify only compares two states
-					// that both came from Read).
 					if a["name"] != key.name {
 						return fmt.Errorf("the imported state holds name %q, want %q", a["name"], key.name)
 					}
@@ -155,8 +122,6 @@ func runSshKeyLifecycleProof(t *testing.T, providerBlock string, destroyCheck re
 	})
 }
 
-// liveSshKeyEnv returns the three connection values for a live run, or skips
-// the test. It names the variables that are not set, never their values.
 func liveSshKeyEnv(t *testing.T) (endpoint, apiKey, org string) {
 	t.Helper()
 
@@ -178,7 +143,6 @@ func liveSshKeyEnv(t *testing.T) (endpoint, apiKey, org string) {
 	if len(missing) > 0 {
 		t.Skipf("this live acceptance test talks to a real VirtScale API and is skipped: set %s", strings.Join(missing, ", "))
 	}
-	// A requested live run must not turn into a silent "ok": testAccPreCheck skips when tofu is absent.
 	if _, err := exec.LookPath("tofu"); err != nil && os.Getenv("TF_ACC_TERRAFORM_PATH") == "" {
 		t.Fatal("a live run was requested (VIRTSCALE_LIVE=1) but tofu is not on PATH and TF_ACC_TERRAFORM_PATH is not set")
 	}
@@ -188,27 +152,19 @@ func liveSshKeyEnv(t *testing.T) (endpoint, apiKey, org string) {
 	return endpoint, apiKey, org
 }
 
-// productionHost is the provider's default endpoint host: a live run against it is refused unless
-// the caller says so, because the tests create (and delete) real objects there.
 const productionHost = "api.virtscale.nl"
 
-// refuseProductionEndpoint returns an error when endpoint names the production API and the caller
-// has not set VIRTSCALE_LIVE_ALLOW_PRODUCTION=1.
 func refuseProductionEndpoint(endpoint string, allow bool) error {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return fmt.Errorf("VIRTSCALE_ENDPOINT is not a URL: %v", err)
 	}
-	// A trailing dot names the same host.
 	if strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), productionHost) && !allow {
 		return fmt.Errorf("VIRTSCALE_ENDPOINT is the production API; a live test creates objects there: set VIRTSCALE_LIVE_ALLOW_PRODUCTION=1 to run it anyway")
 	}
 	return nil
 }
 
-// runLiveSshKeyProof runs the lifecycle proof with an empty provider block, so
-// the provider reads its credentials and endpoint from the environment. The
-// API key therefore never enters the Terraform configuration.
 func runLiveSshKeyProof(t *testing.T, endpoint, apiKey, org string) {
 	t.Helper()
 	providerBlock := `
@@ -218,9 +174,6 @@ provider "virtscale" {
 	runSshKeyLifecycleProof(t, providerBlock, liveSshKeyDestroyCheck(endpoint, apiKey, org))
 }
 
-// liveSshKeyDestroyCheck reads every key the run left in state back from the
-// API and requires it to be gone. Errors name the resource address and what
-// happened, never the key or the API key.
 func liveSshKeyDestroyCheck(endpoint, apiKey, org string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		c, err := client.New(endpoint, apiKey, org)
@@ -257,26 +210,16 @@ func liveSshKeyDestroyCheck(endpoint, apiKey, org string) resource.TestCheckFunc
 	}
 }
 
-// TestAccSshKeyResource_LifecycleProofAgainstTheFake runs the lifecycle proof
-// against the in-process fake. It is nothing live: it proves the test code
-// itself in CI, under TF_ACC like the other acceptance tests.
 func TestAccSshKeyResource_LifecycleProofAgainstTheFake(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	runSshKeyLifecycleProof(t, testAccProviderBlock(fake), testAccCheckSshKeyDestroy(t, fake))
 }
 
-// TestLiveSshKeyResource_LifecycleProof talks to a real API. It skips unless
-// TF_ACC=1, VIRTSCALE_LIVE=1 and the endpoint, API key and organization are
-// all set.
 func TestLiveSshKeyResource_LifecycleProof(t *testing.T) {
 	endpoint, apiKey, org := liveSshKeyEnv(t)
 	runLiveSshKeyProof(t, endpoint, apiKey, org)
 }
 
-// TestAccSshKeyResource_LiveProofBodyAgainstTheFake proves the live body works
-// without a real API: it points the environment at the fake and then runs the
-// very same empty-provider-block path. The provider runs in the test process,
-// so it reads the variables set here itself.
 func TestAccSshKeyResource_LiveProofBodyAgainstTheFake(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	t.Setenv("VIRTSCALE_API_KEY", fake.apiKey)
@@ -285,8 +228,6 @@ func TestAccSshKeyResource_LiveProofBodyAgainstTheFake(t *testing.T) {
 	runLiveSshKeyProof(t, fake.URL(), fake.apiKey, fake.org)
 }
 
-// TestRefuseProductionEndpoint: the live test refuses the production API unless told otherwise, and
-// accepts any other host (the staging API is cluster-internal).
 func TestRefuseProductionEndpoint(t *testing.T) {
 	cases := []struct {
 		endpoint string

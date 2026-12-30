@@ -20,11 +20,8 @@ import (
 	vsprovider "gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/provider"
 )
 
-// repoRoot is the module root, two levels up from this package.
 const repoRoot = "../.."
 
-// The generated documentation in docs/ is what the schemas say: a schema, an example or a template that changed without
-// `go generate ./...` shows up here as a difference.
 func TestDocsAreGenerated(t *testing.T) {
 	want, err := Generate(repoRoot)
 	if err != nil {
@@ -43,8 +40,6 @@ func TestDocsAreGenerated(t *testing.T) {
 			t.Errorf("%s is not what the schema makes of it: run `go generate ./...` and commit docs/", name)
 		}
 	}
-	// Nothing in docs/ that is not generated (a page of a removed resource), except the guides a person wrote: any
-	// docs/guides/*.md is one (TestHandWrittenGuides holds them to a standard, TestTheIndexLinksEveryGuide to the index).
 	_ = filepath.WalkDir(filepath.Join(repoRoot, "docs"), func(path string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
@@ -79,7 +74,6 @@ func typeNames(t *testing.T) (resources, dataSources []string) {
 	return
 }
 
-// Every resource has an example and an import command, every data source an example; the files exist and are not empty.
 func TestEveryResourceAndDataSourceHasAnExample(t *testing.T) {
 	resources, dataSources := typeNames(t)
 	if len(resources) < 8 || len(dataSources) < 6 {
@@ -99,12 +93,8 @@ func TestEveryResourceAndDataSourceHasAnExample(t *testing.T) {
 	}
 }
 
-// credentialRE finds what a configuration must not hold: a vsk_ key, a private key, or a quoted literal for an attribute
-// that is called api_key, secret_access_key, secret, token or password.
 var credentialRE = regexp.MustCompile(`vsk_|PRIVATE KEY|\b(api_key|secret_access_key|secret|token|password)\s*=\s*"[^"$]`)
 
-// The examples hold no literal credential: variables, the environment, or a sensitive variable. A quoted value for an
-// attribute that is called api_key, secret, secret_access_key, token or password is one, whatever it looks like.
 func TestExamplesHoldNoSecrets(t *testing.T) {
 	secret := credentialRE
 	_ = filepath.WalkDir(filepath.Join(repoRoot, "examples"), func(path string, d os.DirEntry, err error) error {
@@ -118,7 +108,6 @@ func TestExamplesHoldNoSecrets(t *testing.T) {
 	})
 }
 
-// openTofu is the tofu to validate with, or a skip.
 func openTofu(t *testing.T) string {
 	t.Helper()
 	if p := os.Getenv("TF_ACC_TERRAFORM_PATH"); p != "" {
@@ -126,7 +115,7 @@ func openTofu(t *testing.T) string {
 	}
 	p, err := exec.LookPath("tofu")
 	if err != nil {
-		if os.Getenv("CI") != "" { // the CI image has tofu: a missing one must not turn the validation off unseen
+		if os.Getenv("CI") != "" {
 			t.Fatal("tofu is not on PATH in CI; the examples would go unvalidated")
 		}
 		t.Skip("tofu is not on PATH; the examples are validated in CI")
@@ -134,8 +123,6 @@ func openTofu(t *testing.T) string {
 	return p
 }
 
-// validateDir runs `tofu validate -json` in dir with the locally built provider (dev_overrides, no init) and returns the
-// error diagnostics, one line each.
 func validateDir(t *testing.T, tofu, tfrc, dir string) []string {
 	t.Helper()
 	cmd := exec.Command(tofu, "validate", "-json", "-no-color")
@@ -165,7 +152,6 @@ func validateDir(t *testing.T, tofu, tfrc, dir string) []string {
 	return problems
 }
 
-// cleanEnv is the environment without anything that could point tofu or the provider at a real API.
 func cleanEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -177,11 +163,8 @@ func cleanEnv() []string {
 	return env
 }
 
-// preamble is the required_providers block a snippet gets when it has none of its own.
 const preamble = "terraform {\n  required_providers {\n    virtscale = {\n      source = \"registry.terraform.io/virtscale/virtscale\"\n    }\n  }\n}\n"
 
-// devProvider builds the provider from this tree into work/bin and returns a CLI config that points OpenTofu and Terraform
-// at it (dev_overrides, no init).
 func devProvider(t *testing.T, work string) (tfrc string) {
 	t.Helper()
 	bin := filepath.Join(work, "bin")
@@ -193,7 +176,6 @@ func devProvider(t *testing.T, work string) (tfrc string) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("building the provider: %v\n%s", err, out)
 	}
-	// OpenTofu resolves virtscale/virtscale against registry.opentofu.org, Terraform against registry.terraform.io.
 	tfrc = filepath.Join(work, "dev.tfrc")
 	rc := "provider_installation {\n  dev_overrides {\n    \"registry.opentofu.org/virtscale/virtscale\" = \"" + bin + "\"\n    \"registry.terraform.io/virtscale/virtscale\" = \"" + bin + "\"\n  }\n  direct {}\n}\n"
 	if err := os.WriteFile(tfrc, []byte(rc), 0o600); err != nil {
@@ -202,13 +184,11 @@ func devProvider(t *testing.T, work string) (tfrc string) {
 	return tfrc
 }
 
-// Every example validates against the provider built from this tree, and a broken example does not: the check is real.
 func TestExamplesValidate(t *testing.T) {
 	tofu := openTofu(t)
 	work := t.TempDir()
 	tfrc := devProvider(t, work)
 
-	// each .tf file or directory of .tf files under examples/, in a directory of its own
 	groups := map[string][]string{}
 	_ = filepath.WalkDir(filepath.Join(repoRoot, "examples"), func(path string, d os.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".tf") {
@@ -217,7 +197,7 @@ func TestExamplesValidate(t *testing.T) {
 		return nil
 	})
 	resources, dataSources := typeNames(t)
-	if want := len(resources) + len(dataSources) + 2; len(groups) != want { // + the provider block and the complete example
+	if want := len(resources) + len(dataSources) + 2; len(groups) != want {
 		t.Fatalf("found %d example directories, want %d: one per resource and data source, the provider and complete", len(groups), want)
 	}
 	prepare := func(files []string, name string) string {
@@ -263,14 +243,12 @@ func TestExamplesValidate(t *testing.T) {
 	})
 }
 
-// The guide names every sensitive attribute of the provider, and only those: it is generated from the schemas.
 func TestTheGuideListsTheSensitiveAttributesOfTheSchemas(t *testing.T) {
 	pages, err := Generate(repoRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
 	guide := pages["docs/guides/state-secrets-and-import.md"]
-	// the generated list, one bullet each (the prose names the secret too, so a bullet is what proves the schema says so)
 	for _, want := range []string{"\n- `virtscale_s3_access_key.secret_access_key`\n", "\n- `provider.api_key`\n", "\n- `virtscale_instance.user_data`\n"} {
 		if !strings.Contains(guide, want) {
 			t.Errorf("the list of sensitive attributes does not hold %q", strings.TrimSpace(want))
@@ -289,7 +267,6 @@ func TestTheGuideListsTheSensitiveAttributesOfTheSchemas(t *testing.T) {
 	}
 }
 
-// The markers of a page line (forces replacement, sensitive) and the rules the validators state are in the page.
 func TestALineSaysWhatTheSchemaSays(t *testing.T) {
 	got := line(field{name: "x", typ: "String", desc: "An x.", replaces: true, secret: true, validation: []string{"a rule", "another rule"}})
 	for _, want := range []string{"`x` (String) An x.", "**Forces replacement.**", "**Sensitive.**", "Validation: a rule; another rule."} {
@@ -322,8 +299,6 @@ func TestThePagesStateWhatTheValidatorsEnforce(t *testing.T) {
 	}
 }
 
-// The short source "virtscale/virtscale" is a 404 for OpenTofu (registry.opentofu.org does not list the provider), so no
-// example, guide or README block may use it: they name the registry, which Terraform and OpenTofu both resolve.
 func TestNoShortSourceInTheDocsAndExamples(t *testing.T) {
 	short := regexp.MustCompile(`source\s*=\s*"virtscale/virtscale"`)
 	n := 0
@@ -344,8 +319,6 @@ func TestNoShortSourceInTheDocsAndExamples(t *testing.T) {
 	}
 }
 
-// What production does today is on the page of the resource it concerns: the size grid, that the provider leaves the
-// power state alone, that VPCs are off, the limit of access keys and the young bucket that nothing protects.
 func TestThePagesSayWhatProductionDoes(t *testing.T) {
 	pages, err := Generate(repoRoot)
 	if err != nil {
@@ -369,7 +342,6 @@ func TestThePagesSayWhatProductionDoes(t *testing.T) {
 	}
 }
 
-// The index lists every resource and data source page with a link that points at it.
 func TestTheIndexLinksEveryPage(t *testing.T) {
 	pages, err := Generate(repoRoot)
 	if err != nil {
@@ -397,8 +369,6 @@ func TestTheIndexLinksEveryPage(t *testing.T) {
 	}
 }
 
-// The id an import.sh shows is the shape the resource's ImportState takes: a bare id is refused by exactly the resources
-// whose example shows an id of two parts, and those take "a/b".
 func TestTheImportIDsOfTheExamplesAreWhatImportStateTakes(t *testing.T) {
 	ctx := context.Background()
 	p := vsprovider.New("dev")()
@@ -438,13 +408,11 @@ func TestTheImportIDsOfTheExamplesAreWhatImportStateTakes(t *testing.T) {
 	}
 }
 
-// isGuide reports whether a docs-relative path (forward slashes) is a page of docs/guides.
 func isGuide(rel string) bool {
 	name, ok := strings.CutPrefix(rel, "docs/guides/")
 	return ok && strings.HasSuffix(name, ".md") && !strings.Contains(name, "/")
 }
 
-// guidePages is every page of docs/guides on disk by file name, the generated one included.
 func guidePages(t *testing.T) map[string]string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(repoRoot, "docs", "guides", "*.md"))
@@ -462,8 +430,6 @@ func guidePages(t *testing.T) map[string]string {
 	return pages
 }
 
-// terraformBlocks is the content of each ```terraform fence of a page, the fence the registry highlights and the one a
-// guide uses for a configuration that must validate (a CLI config or a shell session uses another word).
 func terraformBlocks(page string) []string {
 	var blocks []string
 	for _, m := range regexp.MustCompile("(?ms)^```terraform\n(.*?)^```$").FindAllStringSubmatch(page, -1) {
@@ -480,8 +446,6 @@ func TestTerraformBlocksTakesOnlyTheTerraformFence(t *testing.T) {
 	}
 }
 
-// The guides a person wrote (everything in docs/guides but the generated page) are what the registry renders: each has
-// the front matter it reads, a title heading, and none holds a credential. The three guides a new user starts from exist.
 func TestHandWrittenGuides(t *testing.T) {
 	pages := guidePages(t)
 	generated, err := Generate(repoRoot)
@@ -524,9 +488,6 @@ func TestHandWrittenGuides(t *testing.T) {
 	}
 }
 
-// Every ```terraform block of a hand-written guide is a complete configuration that validates against the provider built
-// from this tree, the way TestExamplesValidate checks the examples. A guide shows a fragment or a CLI config in another
-// fence (hcl, shell), so nothing a reader pastes is half a file.
 func TestGuideBlocksValidate(t *testing.T) {
 	tofu := openTofu(t)
 	work := t.TempDir()
@@ -570,7 +531,6 @@ func TestGuideBlocksValidate(t *testing.T) {
 	}
 }
 
-// The index links every guide on disk, with its title and description, and nothing else claims to be a guide.
 func TestTheIndexLinksEveryGuide(t *testing.T) {
 	pages, err := Generate(repoRoot)
 	if err != nil {

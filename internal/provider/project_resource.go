@@ -26,12 +26,10 @@ var (
 	_ resource.ResourceWithImportState = &ProjectResource{}
 )
 
-// ProjectResource implements virtscale_project: a project groups an organization's resources.
 type ProjectResource struct {
 	clientResource
 }
 
-// NewProjectResource is the resource.Resource factory registered by the provider.
 func NewProjectResource() resource.Resource {
 	return &ProjectResource{}
 }
@@ -47,12 +45,10 @@ type projectResourceModel struct {
 	UpdatedAt   types.String `tfsdk:"updated_at"`
 }
 
-// Metadata sets the resource's type name to <provider type name>_project.
 func (r *ProjectResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_project"
 }
 
-// Schema declares the virtscale_project attributes. Name, description and labels change in place.
 func (r *ProjectResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A project: it groups an organization's servers, public IPs and networks. Every organization has a " +
@@ -105,7 +101,6 @@ func (r *ProjectResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 	}
 }
 
-// applyProject copies what the API says about the project into model.
 func applyProject(ctx context.Context, model *projectResourceModel, p *client.Project) diag.Diagnostics {
 	labels := p.Labels
 	if labels == nil {
@@ -131,8 +126,6 @@ func labelsOf(ctx context.Context, m types.Map) (map[string]string, diag.Diagnos
 	return out, m.ElementsAs(ctx, &out, false)
 }
 
-// Create sends the project with a fresh Idempotency-Key, so a request repeated after a lost answer gets the first
-// answer back.
 func (r *ProjectResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan projectResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -157,8 +150,6 @@ func (r *ProjectResource) Create(ctx context.Context, req resource.CreateRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Read refreshes state from the API. Only the project 404 of the API's shared not_found helper removes the resource
-// from state; any other 404 is an error.
 func (r *ProjectResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state projectResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -178,8 +169,6 @@ func (r *ProjectResource) Read(ctx context.Context, req resource.ReadRequest, re
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update sends the fields that changed in one PATCH, under the generation of a fresh read (If-Match) and a fresh
-// Idempotency-Key. When nothing changed, the computed values the plan left unknown are resolved from a read.
 func (r *ProjectResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, state projectResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -226,8 +215,6 @@ func (r *ProjectResource) Update(ctx context.Context, req resource.UpdateRequest
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete removes the project. The API refuses the default project (409 default_project) and one that still holds
-// something (409 project_not_empty), and its code is shown. The project 404 means it is gone already.
 func (r *ProjectResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state projectResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -244,7 +231,6 @@ func (r *ProjectResource) Delete(ctx context.Context, req resource.DeleteRequest
 	}
 }
 
-// ImportState imports by id, passthrough.
 func (r *ProjectResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
 }

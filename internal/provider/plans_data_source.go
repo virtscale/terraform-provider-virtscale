@@ -13,12 +13,10 @@ var (
 	_ datasource.DataSourceWithConfigure = &PlansDataSource{}
 )
 
-// PlansDataSource implements the virtscale_plans data source: the Managed VPS plans of the price book.
 type PlansDataSource struct {
 	clientDataSource
 }
 
-// NewPlansDataSource is the datasource.DataSource factory registered by the provider.
 func NewPlansDataSource() datasource.DataSource {
 	return &PlansDataSource{}
 }
@@ -41,12 +39,10 @@ type planModel struct {
 	BackupPolicy      types.String `tfsdk:"backup_policy"`
 }
 
-// Metadata sets the data source's type name to <provider type name>_plans.
 func (d *PlansDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_plans"
 }
 
-// Schema declares the virtscale_plans attributes.
 func (d *PlansDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	str := func(desc string) schema.StringAttribute {
 		return schema.StringAttribute{Computed: true, Description: desc}
@@ -78,7 +74,6 @@ func (d *PlansDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, 
 	}
 }
 
-// Read lists the plans.
 func (d *PlansDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	plans, err := d.client.ListPlans(ctx)
 	if err != nil {

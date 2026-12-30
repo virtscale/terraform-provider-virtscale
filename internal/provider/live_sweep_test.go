@@ -1,10 +1,5 @@
 package provider
 
-// The sweeper of the live job: it removes the instances an earlier run left behind, protected ones included, before the
-// job counts what the org holds and before the first live test runs (ci/provider-staging-live.sh runs it first). The
-// same helper is the cleanup of the instance attributes proof, which removes its own instance by name even when a step
-// failed. The helper is tested here against a small stub API (the fake API has no instance list route).
-
 import (
 	"context"
 	"encoding/json"
@@ -20,20 +15,12 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/client"
 )
 
-// liveSweepTimeout bounds the removal of every instance one sweep finds.
 const liveSweepTimeout = 10 * time.Minute
 
-// liveSweepPoll is how often a sweep reads an instance it waits for. It is not pollInterval: TestMain shortens that
-// to 10 ms, which is no cadence for a real API.
 var liveSweepPoll = 5 * time.Second
 
-// hasLiveNamePrefix is what the sweeper matches: the names the live tests give their objects, and nothing else.
 func hasLiveNamePrefix(name string) bool { return strings.HasPrefix(name, liveNamePrefix) }
 
-// liveSweepInstances removes every instance of the organization whose name match accepts: protection is lifted first (a
-// protected instance refuses the delete), then the instance is deleted and waited for until it is gone, each within its
-// own timeout. It logs names and ids only, and reads every error as its status and code. A removal that fails does not
-// stop the others; the returned error lists what is left.
 func liveSweepInstances(t *testing.T, c *client.Client, match func(name string) bool, timeout time.Duration) error {
 	t.Helper()
 	listCtx, cancelList := context.WithTimeout(context.Background(), timeout)
@@ -61,8 +48,6 @@ func liveSweepInstances(t *testing.T, c *client.Client, match func(name string) 
 	return nil
 }
 
-// liveRemoveInstance lifts the protection of vm, deletes it and waits until the API no longer has it. A delete that meets
-// another operation of the instance (409, for example one still building) is sent again on the next read.
 func liveRemoveInstance(ctx context.Context, c *client.Client, vm client.Vm) error {
 	if vm.Protected {
 		if _, err := c.SetVmProtection(ctx, vm.ID, false, ""); err != nil && !client.IsNotFound(err, client.ResourceVm) {
@@ -97,9 +82,6 @@ func liveRemoveInstance(ctx context.Context, c *client.Client, vm client.Vm) err
 	}
 }
 
-// TestLiveSweepLeftovers is the first test of the live job: it removes tf-live-* instances an earlier run (a killed job,
-// a failed destroy of a protected instance) left behind, so that they cannot block the clean-start guard or this run's
-// own server. Without any it passes at once.
 func TestLiveSweepLeftovers(t *testing.T) {
 	endpoint, apiKey, org := liveSshKeyEnv(t)
 	c, err := liveClient(endpoint, apiKey, org)
@@ -111,15 +93,11 @@ func TestLiveSweepLeftovers(t *testing.T) {
 	}
 }
 
-// --- the stub API --------------------------------------------------------------------------------------------------
-
-// sweepStub is an instance API of one organization (o1): list, read, delete and protection. A delete of a protected
-// instance is 409 vm_protected; an unprotected one is "deleting" for one read and then gone. A stuck instance never goes.
 type sweepStub struct {
 	mu    sync.Mutex
 	vms   map[string]*client.Vm
 	stuck map[string]bool
-	calls []string // "METHOD id" of every call that names an instance
+	calls []string
 }
 
 func newSweepStub(t *testing.T, vms ...client.Vm) (*sweepStub, *client.Client) {
@@ -200,7 +178,7 @@ func (s *sweepStub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet:
 		shown := *vm
 		if vm.State == "deleting" && !s.stuck[id] {
-			delete(s.vms, id) // the next read finds it gone
+			delete(s.vms, id)
 		}
 		reply(http.StatusOK, shown)
 	default:

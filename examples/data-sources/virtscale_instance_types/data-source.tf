@@ -1,5 +1,5 @@
 data "virtscale_instance_types" "gro" {
-  region = "gro" # leave it out for every type
+  region = "gro"
 }
 
 output "instance_types" {

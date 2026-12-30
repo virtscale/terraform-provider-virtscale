@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// A keyed PUT that gives up may have been applied: the user is sent to another plan, not to look for a created resource.
 func TestGiveUp_AKeyedPutSaysToPlanAgain(t *testing.T) {
 	c := failWith(t, 502, "bad_gateway", "the upstream is down")
 	c.retry.sleep = func(context.Context, time.Duration) error { return nil }

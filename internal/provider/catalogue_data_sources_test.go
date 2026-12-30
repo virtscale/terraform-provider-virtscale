@@ -12,9 +12,6 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/client"
 )
 
-// Acceptance tests (TF_ACC=1, see instance_resource_test.go) of the read-only data sources: the caller
-// (GET /v1/me), regions, instance types and plans.
-
 func dataSourceTest(t *testing.T, fake *fakeAPI, config string, check resource.TestCheckFunc) {
 	t.Helper()
 	resource.Test(t, resource.TestCase{
@@ -39,14 +36,12 @@ func TestAccCallerDataSource_ReadsTheIdentityOfTheKey(t *testing.T) {
 		resource.TestCheckTypeSetElemAttr("data.virtscale_caller.me", "scopes.*", "network:write"),
 		resource.TestCheckTypeSetElemAttr("data.virtscale_caller.me", "permissions.*", "compute.instance.create"),
 		resource.TestCheckTypeSetElemAttr("data.virtscale_caller.me", "permissions.*", "edge.public_ip.allocate"),
-		// An organization-wide key with no expiry and no role has nothing to say about them.
 		resource.TestCheckNoResourceAttr("data.virtscale_caller.me", "project_id"),
 		resource.TestCheckNoResourceAttr("data.virtscale_caller.me", "expires_at"),
 		resource.TestCheckNoResourceAttr("data.virtscale_caller.me", "role"),
 	))
 }
 
-// A key of another organization is told up front, not by a 404 on the first resource.
 func TestAccCallerDataSource_RefusesAnOrganizationTheKeyDoesNotName(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	const other = "11111111-2222-4333-8444-555555555555"
@@ -90,7 +85,6 @@ func TestAccRegionsDataSource(t *testing.T) {
 		resource.TestCheckResourceAttr("data.virtscale_regions.all", "regions.1.id", "ams"),
 		resource.TestCheckResourceAttr("data.virtscale_regions.all", "regions.1.entitled", "false"),
 		resource.TestCheckResourceAttr("data.virtscale_regions.all", "regions.1.default", "false"),
-		// Entitled and the default are two facts: Frankfurt is open to this organization and is not the default.
 		resource.TestCheckResourceAttr("data.virtscale_regions.all", "regions.2.id", "fra"),
 		resource.TestCheckResourceAttr("data.virtscale_regions.all", "regions.2.entitled", "true"),
 		resource.TestCheckResourceAttr("data.virtscale_regions.all", "regions.2.default", "false"),
@@ -164,7 +158,6 @@ func TestAccComputeLimitsDataSource(t *testing.T) {
 	))
 }
 
-// A key without the read scope gets the API's own refusal and the scope to add, for each catalogue.
 func TestAccCatalogueDataSources_AKeyWithoutTheScopeIsToldWhichToAdd(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.AddKey("network-only", "network:read")
@@ -180,7 +173,6 @@ func TestAccCatalogueDataSources_AKeyWithoutTheScopeIsToldWhichToAdd(t *testing.
 	}
 }
 
-// A key restricted to a project, with an expiry, says so; the organization is compared without regard to case.
 func TestAccCallerDataSource_AKeyRestrictedToAProjectAndExpiring(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	expires := time.Date(2027, 3, 4, 5, 6, 7, 0, time.UTC)
@@ -199,8 +191,6 @@ func TestAccCallerDataSource_AKeyRestrictedToAProjectAndExpiring(t *testing.T) {
 	})
 }
 
-// The fake checks what the provider's client exchanges with it against the contract; the checks are counted so that a
-// fake that stopped checking would fail here.
 func TestFakeAPI_ClientExchangesAreCheckedAgainstTheContract(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	c, err := client.New(fake.URL(), "test-api-key", testOrgID, client.WithUserAgentVersion("test"))
@@ -213,7 +203,6 @@ func TestFakeAPI_ClientExchangesAreCheckedAgainstTheContract(t *testing.T) {
 	if n := fake.ContractChecked(); n != 1 {
 		t.Errorf("checked %d exchanges after one client call, want 1", n)
 	}
-	// A request that is not the client's (the fake's own tests send wrong ones on purpose) is not checked.
 	fakeHTTP(t, fake, "test-api-key", http.MethodGet, "/v1/orgs/"+testOrgID+"/compute/regions", "")
 	if n := fake.ContractChecked(); n != 1 {
 		t.Errorf("checked %d exchanges after a request that is not the client's, want still 1", n)

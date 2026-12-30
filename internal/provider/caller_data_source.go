@@ -19,12 +19,10 @@ var (
 	_ datasource.DataSourceWithConfigure = &CallerDataSource{}
 )
 
-// CallerDataSource implements the virtscale_caller data source: who the credential is (GET /v1/me).
 type CallerDataSource struct {
 	clientDataSource
 }
 
-// NewCallerDataSource is the datasource.DataSource factory registered by the provider.
 func NewCallerDataSource() datasource.DataSource {
 	return &CallerDataSource{}
 }
@@ -44,12 +42,10 @@ type callerModel struct {
 	ExpiresAt           types.String `tfsdk:"expires_at"`
 }
 
-// Metadata sets the data source's type name to <provider type name>_caller.
 func (d *CallerDataSource) Metadata(_ context.Context, req datasource.MetadataRequest, resp *datasource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_caller"
 }
 
-// Schema declares the virtscale_caller attributes; all of them are computed.
 func (d *CallerDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	str := func(desc string) schema.StringAttribute {
 		return schema.StringAttribute{Computed: true, Description: desc}
@@ -74,7 +70,6 @@ func (d *CallerDataSource) Schema(_ context.Context, _ datasource.SchemaRequest,
 	}
 }
 
-// Read asks who the caller is and keeps what it holds in the provider's organization.
 func (d *CallerDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
 	me, err := d.client.GetMe(ctx)
 	if err != nil {
@@ -119,7 +114,6 @@ func (d *CallerDataSource) Read(ctx context.Context, _ datasource.ReadRequest, r
 	resp.Diagnostics.Append(resp.State.Set(ctx, &m)...)
 }
 
-// nullable is a string that the API may leave null.
 func nullable(s *string) types.String {
 	if s == nil {
 		return types.StringNull()
@@ -127,7 +121,6 @@ func nullable(s *string) types.String {
 	return types.StringValue(*s)
 }
 
-// stringSet is a set of strings; an empty or nil slice is an empty set, never null.
 func stringSet(ctx context.Context, values []string) (types.Set, diag.Diagnostics) {
 	if values == nil {
 		values = []string{}

@@ -1,15 +1,5 @@
 package provider
 
-// Live acceptance tests for the data sources and resources added with TF-001: the catalogues, projects, VPCs, an
-// instance with its firewall, and S3 (a bucket and an access key). Each family has a proof body that runs against any
-// provider block, a fake-backed twin ("AgainstTheFake") that proves the test code in CI without a real API, and a
-// TestLive... entry point that talks to a real one. The entry points skip unless liveSshKeyEnv says all is set (see
-// live_ssh_key_test.go), refuse the production API, and name everything they create tf-live-<random>.
-//
-// Optional settings of a live run (the staging values are the defaults): VIRTSCALE_LIVE_REGION,
-// VIRTSCALE_LIVE_STORAGE_POOL and VIRTSCALE_LIVE_NETWORK_PROFILE; VIRTSCALE_LIVE_RESIZE=1 adds the in-place resize to
-// the instance attributes proof (off by default: staging is a fenced deployment and refuses every resize).
-
 import (
 	"context"
 	"crypto/rand"
@@ -27,15 +17,12 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/client"
 )
 
-// liveParams are the values of the place a proof runs in.
 type liveParams struct {
 	region, storagePool, networkProfile string
 }
 
-// fakeParams are the fake API's own place.
 func fakeParams() liveParams { return liveParams{"gro", "pool-1", "net-1"} }
 
-// liveParamsFromEnv is the staging place unless the environment names another.
 func liveParamsFromEnv() liveParams {
 	get := func(name, def string) string {
 		if v := os.Getenv(name); v != "" {
@@ -50,12 +37,8 @@ func liveParamsFromEnv() liveParams {
 	}
 }
 
-// liveNamePrefix starts the name of everything a live run creates (ci/provider-staging-live.sh counts it too); the
-// sweeper (live_sweep_test.go) removes instances with this prefix and nothing else.
 const liveNamePrefix = "tf-live-"
 
-// liveName is a throwaway name: tf-live- and 8 random lower-case hex characters, so that a sweep finds only what a
-// run made.
 func liveName(t *testing.T) string {
 	t.Helper()
 	var b [4]byte
@@ -65,17 +48,13 @@ func liveName(t *testing.T) string {
 	return liveNamePrefix + hex.EncodeToString(b[:])
 }
 
-// liveClient is the API client of the destroy checks.
 func liveClient(endpoint, apiKey, org string) (*client.Client, error) {
 	return client.New(endpoint, apiKey, org)
 }
 
 const liveProviderBlock = "\nprovider \"virtscale\" {\n}\n"
 
-// liveCheckTimeout bounds one read of a destroy check.
 const liveCheckTimeout = 60 * time.Second
-
-// --- the catalogues ----------------------------------------------------------------------------------------------
 
 func runCatalogueProof(t *testing.T, providerBlock, org string, p liveParams) {
 	t.Helper()
@@ -126,9 +105,6 @@ func TestLiveCatalogueProof(t *testing.T) {
 	runCatalogueProof(t, liveProviderBlock, org, liveParamsFromEnv())
 }
 
-// --- projects ------------------------------------------------------------------------------------------------------
-
-// goneCheck reads one object and says why it is not gone, or nil when it is.
 type goneCheck func(ctx context.Context, id string) error
 
 func destroyCheckFor(resourceType string, gone goneCheck) resource.TestCheckFunc {
@@ -166,7 +142,6 @@ func projectGone(c *client.Client) goneCheck {
 	}
 }
 
-// errKind describes an error without the text of a response: its status and code, or its type.
 func errKind(err error) string {
 	if apiErr, ok := err.(*client.APIError); ok {
 		return fmt.Sprintf("status %d (code %q)", apiErr.Status, apiErr.Code)
@@ -194,11 +169,11 @@ func runProjectLifecycleProof(t *testing.T, providerBlock string, c *client.Clie
 					resource.TestCheckResourceAttrSet("virtscale_project.p", "vrn"),
 				),
 			},
-			{ // The same configuration again: an empty plan is the proof that nothing drifted.
+			{
 				Config:           config("created by a live test", `{ run = "live" }`),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
 			},
-			{ // Description and labels change in place.
+			{
 				Config: config("changed by a live test", `{ run = "live", step = "update" }`),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction("virtscale_project.p", plancheck.ResourceActionUpdate),
@@ -226,11 +201,8 @@ func TestLiveProjectResource_LifecycleProof(t *testing.T) {
 	runProjectLifecycleProof(t, liveProviderBlock, c)
 }
 
-// --- VPCs ------------------------------------------------------------------------------------------------------------
-
 func vpcGone(c *client.Client) goneCheck {
 	return func(ctx context.Context, id string) error {
-		// The state is gone when the check runs; the VPC is found through the projects it could be in.
 		projects, err := c.ListProjects(ctx)
 		if err != nil {
 			return fmt.Errorf("list the projects: %s", errKind(err))
@@ -308,8 +280,6 @@ func TestLiveVpcResource_LifecycleProof(t *testing.T) {
 	runVpcLifecycleProof(t, liveProviderBlock, liveParamsFromEnv(), c)
 }
 
-// --- an instance and its firewall ------------------------------------------------------------------------------
-
 func instanceGone(c *client.Client) goneCheck {
 	return func(ctx context.Context, id string) error {
 		vm, err := c.GetVm(ctx, id)
@@ -366,7 +336,7 @@ resource "virtscale_instance_firewall" "f" {
 				),
 			},
 			{Config: config(ssh), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
-			{ // One rule more is an update in place.
+			{
 				Config: config(ssh + ping),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction("virtscale_instance_firewall.f", plancheck.ResourceActionUpdate),
@@ -393,14 +363,6 @@ func TestLiveInstanceFirewallResource_LifecycleProof(t *testing.T) {
 	runInstanceFirewallProof(t, liveProviderBlock, liveParamsFromEnv(), c)
 }
 
-// --- an instance with user_data, protection and a resize in place --------------------------------------------------
-
-// runInstanceAttributesProof is one sequential proof of the attributes of an internal VM, on one small server: it is
-// created with user_data and disable_api_termination = true, a destroy is refused while it is protected, the protection
-// is lifted, and, when resize is true, it is resized in place (1 vCPU, 1024 MB to 1 vCPU, 2048 MB: the instance
-// restarts); the destroy at the end works. The protection is lifted before the resize, so a step that fails for a
-// reason outside protection (a deployment that refuses resizes) cannot leave a protected instance that no destroy can
-// remove. A fenced deployment such as staging refuses every resize: its live run leaves resize off.
 func runInstanceAttributesProof(t *testing.T, providerBlock, name string, p liveParams, c *client.Client, resize bool) {
 	t.Helper()
 	config := func(protected bool, memoryMB int) string {
@@ -424,7 +386,6 @@ resource "virtscale_instance" "i" {
 `, p.region, name, p.region, memoryMB, p.storagePool, p.networkProfile, protected)
 	}
 	var id string
-	// api reads the instance the way the API reports it, to prove what the state says.
 	api := func(want func(*client.Vm) error) resource.TestCheckFunc {
 		return func(*terraform.State) error {
 			ctx, cancel := context.WithTimeout(context.Background(), liveCheckTimeout)
@@ -463,12 +424,12 @@ resource "virtscale_instance" "i" {
 			),
 		},
 		{Config: config(true, 1024), ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}},
-		{ // A protected instance cannot be destroyed, and the error says how to go on.
+		{
 			Config:      config(true, 1024),
 			Destroy:     true,
 			ExpectError: wrapSafeInOrder("vm_protected", "set disable_api_termination = false and apply first"),
 		},
-		{ // Lifting the protection is an update in place. It comes before anything that can fail for another reason.
+		{
 			Config:           config(false, 1024),
 			ConfigPlanChecks: inPlace,
 			Check: api(func(vm *client.Vm) error {
@@ -480,7 +441,7 @@ resource "virtscale_instance" "i" {
 		},
 	}
 	if resize {
-		steps = append(steps, resource.TestStep{ // The resize is in place: the same instance, the new memory, running again.
+		steps = append(steps, resource.TestStep{
 			Config:           config(false, 2048),
 			ConfigPlanChecks: inPlace,
 			Check: resource.ComposeAggregateTestCheckFunc(
@@ -510,8 +471,6 @@ func TestAccInstanceAttributes_LiveProofAgainstTheFake(t *testing.T) {
 	runInstanceAttributesProof(t, testAccProviderBlock(fake), liveName(t), fakeParams(), c, true)
 }
 
-// The live default: a fenced deployment (staging) refuses every resize, so the proof runs without the resize step, ends
-// with the instance destroyed and never asks for a resize.
 func TestAccInstanceAttributes_LiveProofWithoutResizeOnADeploymentThatRefusesResizes(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetResizeOff(true)
@@ -528,19 +487,14 @@ func TestLiveInstanceAttributesProof(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the API client: %v", err)
 	}
-	// Whatever step fails, the instance and its protection must not outlive the test: the staging host fits one small
-	// server, and a protected leftover blocks the next run. This also runs after a failed post-test destroy.
 	name := liveName(t)
 	t.Cleanup(func() {
 		if err := liveSweepInstances(t, c, func(n string) bool { return n == name }, liveSweepTimeout); err != nil {
 			t.Errorf("removing the test instance %s: %v", name, err)
 		}
 	})
-	// The in-place resize needs a deployment that allows resizes; fenced ones (staging) refuse it by design.
 	runInstanceAttributesProof(t, liveProviderBlock, name, liveParamsFromEnv(), c, os.Getenv("VIRTSCALE_LIVE_RESIZE") == "1")
 }
-
-// --- S3: a bucket and an access key ----------------------------------------------------------------------------------
 
 func bucketGoneOrSoftDeleted(c *client.Client) goneCheck {
 	return func(ctx context.Context, id string) error {
@@ -600,7 +554,6 @@ resource "virtscale_s3_access_key" "k" {}
 					resource.TestCheckResourceAttr("virtscale_s3_bucket.b", "max_objects", "1000"),
 					resource.TestCheckResourceAttr("virtscale_s3_access_key.k", "state", "active"),
 					resource.TestCheckResourceAttrSet("virtscale_s3_access_key.k", "access_key_id"),
-					// The secret is in the state and is not printed: only that it is there.
 					resource.TestCheckResourceAttrSet("virtscale_s3_access_key.k", "secret_access_key"),
 				),
 			},
@@ -628,8 +581,6 @@ func TestAccS3Resources_LiveProofAgainstTheFake(t *testing.T) {
 
 func TestLiveS3Resources_LifecycleProof(t *testing.T) {
 	endpoint, apiKey, org := liveSshKeyEnv(t)
-	// The bucket this creates is soft-deleted afterwards and, while the platform's purge worker is off, never purged: it keeps
-	// its name and one of the organization's retention rows for good. Staging has no object store behind the API either.
 	if os.Getenv("VIRTSCALE_LIVE_S3") != "1" {
 		t.Skip("the live S3 proof needs an object store behind the API and leaves a soft-deleted bucket that may never be purged: set VIRTSCALE_LIVE_S3=1 to run it")
 	}

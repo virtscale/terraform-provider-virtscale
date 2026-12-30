@@ -24,7 +24,6 @@ func newTestClient(t *testing.T, handler http.HandlerFunc, opts ...Option) (*Cli
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
-	// No test waits for a real backoff unless it is about waiting.
 	c.retry.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	return c, srv
 }
@@ -123,8 +122,6 @@ func TestCreateVm_SendsIdempotencyKeyAndParsesResponse(t *testing.T) {
 	}
 }
 
-// A create that names an instance type sends nothing for the sizes, the pool or the profile: the API treats an empty
-// string as a pool or profile that was named, so leaving them out of the body is what asks for its defaults.
 func TestCreateVm_LeavesOutWhatIsNotGiven(t *testing.T) {
 	var raw map[string]any
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -220,19 +217,10 @@ func TestAPIError_NonJSONBody(t *testing.T) {
 	}
 }
 
-// helperSentence is the sentence of the API's not_found helper (errors.py
-// not_found(resource)): the detail of every resource 404. It is spelled out
-// here, apart from the client's own, so that a wrong sentence in the client
-// fails a test instead of being mirrored.
 func helperSentence(resource string) string {
 	return "no " + resource + " matching that identifier is visible to this organization"
 }
 
-// A 404 says "this resource is gone" only when its code is not_found and its
-// detail is the helper's sentence for the resource the call asked about (V4
-// L4). Everything else is an error that must reach the user: a mistyped
-// endpoint answers not_found with the detail "Not Found", a proxy answers with
-// a page, and the helper also words organization, compute service and region.
 func TestIsNotFound_OnlyTheResourcesOwnSentenceCounts(t *testing.T) {
 	notFound := func(code, detail string) error { return &APIError{Status: 404, Code: code, Detail: detail} }
 	resources := []string{ResourceVm, ResourcePublicIp, ResourceSshKey}
@@ -268,8 +256,6 @@ func TestIsNotFound_OnlyTheResourcesOwnSentenceCounts(t *testing.T) {
 	}
 }
 
-// The same rule through the client: what a handler answers for a read of one
-// resource, and whether the call reports "gone".
 func TestIsNotFound_ThroughTheClient(t *testing.T) {
 	problem := func(code, title, detail string) (int, string) {
 		return 404, `{"type":"https://docs.virtscale.nl/s3/problems/` + code + `","title":"` + title + `","status":404,"detail":"` + detail + `","instance":"/","code":"` + code + `","request_id":"req-404"}`
@@ -429,12 +415,8 @@ func TestWaitVm_404PassedAsNilVm(t *testing.T) {
 	}
 }
 
-// A wait that polls a vm ends on "gone" only when the 404 is about the vm. A
-// mistyped endpoint (an unknown route) is the caller's error, returned at once:
-// done is never asked, and nothing reports a deletion nobody saw.
 func TestWaitVm_AnUnknownRouteIsNotADeletedVm(t *testing.T) {
 	c, sc, _ := newScriptedClient(t, problemStep(404, "not_found"))
-	// problemStep words the detail "detail of not_found": not the vm sentence.
 
 	asked := 0
 	vm, err := c.WaitVm(context.Background(), "vm-1", time.Millisecond, func(v *Vm) (bool, error) {
@@ -481,7 +463,6 @@ func TestWaitPublicIp_AnUnknownRouteIsNotAReleasedAddress(t *testing.T) {
 	}
 }
 
-// is404 reports whether err is an *APIError with status 404, whatever it says.
 func is404(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
@@ -510,8 +491,6 @@ func TestAPIError_FieldErrorsAreKeptAndShown(t *testing.T) {
 	}
 }
 
-// An errors[] entry may name no field (a rule about the body as a whole): the
-// message is shown without a "field:" prefix.
 func TestAPIError_FieldErrorWithoutAField(t *testing.T) {
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
@@ -526,9 +505,6 @@ func TestAPIError_FieldErrorWithoutAField(t *testing.T) {
 	}
 }
 
-// The API answers 404 not_found for a missing vm and for an organization the
-// key cannot see (deps.py, errors.not_found); only the detail differs. Reading
-// the second as "the resource is gone" would drop real resources from state.
 func TestIsNotFound_AnUnseenOrganizationIsNotAMissingResource(t *testing.T) {
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/problem+json")
@@ -574,15 +550,7 @@ func TestGetPublicIp_AbsentUsesTheAPIsNotFoundCode(t *testing.T) {
 	}
 }
 
-// --- retries (the AWS SDK's standard mode, adapted to this API) ------------
-
 const (
-	// The instance the compute/instances endpoints return: the provider-neutral
-	// fields (hostname, instance_type, status, private_ip, addresses,
-	// generation) are the ones the client reads. observed_status and
-	// observed_addresses are still sent by the API but deprecated: they are
-	// DECOYS here (a value no test expects to see) so that a field of Vm which
-	// still decodes them shows up in a test instead of passing.
 	testVmJSON        = `{"id":"vm-1","org_id":"o","region_id":"gro","name":"web-01","fqdn":null,"hostname":"web-01.example.com","instance_type":"general.small","status":"running","private_ip":"10.128.3.11","addresses":["10.128.3.11"],"generation":3,"image":{"image_id":"g1","name":"debian-12"},"vcpus":1,"memory_mb":1024,"disk_gb":10,"storage_pool_id":"pool1","network_profile_id":"np1","state":"running","desired_state":"running","error_class":null,"error_detail":null,"observed_status":"ACTIVE","observed_addresses":{"net":[{"addr":"198.51.100.9","version":4}]},"ssh_key_names":[],"protected":false,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z"}`
 	testOperationJSON = `{"id":"op-1","type":"vm.create","state":"pending","resource_type":"vm","resource_id":"vm-1","attempt":0,"max_attempts":3,"error_class":null,"error_detail":null,"created_at":"2026-01-01T00:00:00Z","finished_at":null}`
 	testIPJSON        = `{"id":"ip-1","region_id":"gro","address":null,"vm_id":null,"state":"pending","error":null,"created_at":"2026-01-01T00:00:00Z"}`
@@ -599,9 +567,6 @@ type recordedCall struct {
 	method, path, key, body string
 }
 
-// scripted serves its steps in order, one per request; the last step repeats.
-// It records every request, so a test can say how many calls were made and what
-// each carried.
 type scripted struct {
 	mu    sync.Mutex
 	calls []recordedCall
@@ -630,7 +595,6 @@ func (s *scripted) call(i int) recordedCall {
 	return s.calls[i]
 }
 
-// sleepLog records the waits a client asked for instead of waiting.
 type sleepLog struct {
 	mu sync.Mutex
 	d  []time.Duration
@@ -657,7 +621,6 @@ func jsonStep(status int, body string) func(http.ResponseWriter, *http.Request) 
 	}
 }
 
-// problemStep is an API problem+json answer; headers are name/value pairs.
 func problemStep(status int, code string, headers ...string) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		for i := 0; i+1 < len(headers); i += 2 {
@@ -669,7 +632,6 @@ func problemStep(status int, code string, headers ...string) func(http.ResponseW
 	}
 }
 
-// htmlStep is what a proxy in front of the API answers.
 func htmlStep(status int) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -678,7 +640,6 @@ func htmlStep(status int) func(http.ResponseWriter, *http.Request) {
 	}
 }
 
-// dropStep closes the connection without answering: a transport error.
 func dropStep(w http.ResponseWriter, _ *http.Request) {
 	if hj, ok := w.(http.Hijacker); ok {
 		if conn, _, err := hj.Hijack(); err == nil {
@@ -689,12 +650,8 @@ func dropStep(w http.ResponseWriter, _ *http.Request) {
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-// noContentStep is the 204 of a delete that has nothing to say.
 func noContentStep(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 
-// newScriptedClient returns a client whose waits are recorded, not slept, and
-// which never reuses a connection (so a dropped one is a visible transport
-// error, not a silent net/http resend).
 func newScriptedClient(t *testing.T, steps ...func(http.ResponseWriter, *http.Request)) (*Client, *scripted, *sleepLog) {
 	t.Helper()
 	sc := &scripted{steps: steps}
@@ -705,11 +662,10 @@ func newScriptedClient(t *testing.T, steps ...func(http.ResponseWriter, *http.Re
 	return c, sc, log
 }
 
-// op is one client call under test, with the verb it sends.
 type op struct {
 	name   string
 	method string
-	keyed  bool // carries an Idempotency-Key
+	keyed  bool
 	ok     func(http.ResponseWriter, *http.Request)
 	run    func(c *Client) error
 }
@@ -741,8 +697,6 @@ func testOps() []op {
 			_, err := c.CreateSshKey(context.Background(), SshKeyCreateRequest{Name: "laptop", PublicKey: "ssh-ed25519 AAAA"}, "key-1")
 			return err
 		}},
-		// The hostname PATCH follows the keyed create: with a key it is safe to
-		// send twice, without one it is not.
 		{"UpdateVmHostname (keyed)", http.MethodPatch, true, jsonStep(200, testVmJSON), func(c *Client) error {
 			_, err := c.UpdateVmHostname(context.Background(), "vm-1", 3, &hostname, "key-1")
 			return err
@@ -751,8 +705,6 @@ func testOps() []op {
 			_, err := c.UpdateVmHostname(context.Background(), "vm-1", 3, &hostname, "")
 			return err
 		}},
-		// The calls of the projects, VPCs and firewalls follow the same rule. A PUT that replaces the whole firewall
-		// is safe to send twice when it carries a key, like a keyed POST or PATCH.
 		{"SetFirewall (keyed)", http.MethodPut, true, jsonStep(202, testVmAcceptedJSON), func(c *Client) error {
 			_, err := c.SetFirewall(context.Background(), "vm-1", []FirewallRuleIn{{Direction: "ingress", Protocol: "icmp", RemoteCIDR: "0.0.0.0/0"}}, "key-1")
 			return err
@@ -793,9 +745,6 @@ const testProjectJSON = `{"id":"p-1","vrn":"vrn:o:project:p-1","name":"web","des
 
 const testVpcJSON = `{"id":"v-1","vrn":"vrn:o:project:p-1:vpc:v-1","name":"net","description":"","region":"gro","cidr":"10.0.0.0/22","is_default":false,"status":"pending","status_reason":null,"internet_egress":true,"created_at":"2026-01-02T03:04:05Z","generation":1}`
 
-// repeatable is the rule for 502/503/504 and transport errors: only a request
-// that is safe to send twice (a GET, a DELETE, or a POST, PATCH or PUT carrying an
-// Idempotency-Key).
 func (o op) repeatable() bool {
 	return o.method == http.MethodGet || o.method == http.MethodDelete || o.keyed
 }
@@ -809,8 +758,6 @@ func asAPIError(t *testing.T, err error) *APIError {
 	return apiErr
 }
 
-// 429 means the request was refused before it ran, so every method retries it,
-// and the wait is exactly what Retry-After says.
 func TestRetry_429IsRetriedForEveryMethodAndHonoursRetryAfter(t *testing.T) {
 	for _, o := range testOps() {
 		t.Run(o.name, func(t *testing.T) {
@@ -829,7 +776,6 @@ func TestRetry_429IsRetriedForEveryMethodAndHonoursRetryAfter(t *testing.T) {
 	}
 }
 
-// A 503 whose code is not_ready says a feature flag is off; retrying cannot help.
 func TestRetry_503NotReadyIsNeverRetried(t *testing.T) {
 	for _, o := range testOps() {
 		t.Run(o.name, func(t *testing.T) {
@@ -846,8 +792,6 @@ func TestRetry_503NotReadyIsNeverRetried(t *testing.T) {
 	}
 }
 
-// 502, 503 and 504 may have been applied, so only a request that is safe to
-// repeat is retried: a GET, a DELETE, a POST with an Idempotency-Key.
 func TestRetry_GatewayErrorsOnlyForRepeatableRequests(t *testing.T) {
 	failures := map[string]func(http.ResponseWriter, *http.Request){
 		"502 from a proxy":              htmlStep(502),
@@ -906,9 +850,6 @@ func TestRetry_TransportErrorsOnlyForRepeatableRequests(t *testing.T) {
 	}
 }
 
-// The body is rebuilt for every attempt and the Idempotency-Key is the same
-// one: a drained reader on the second try would send an empty body, and a new
-// key would build a second VM.
 func TestRetry_EveryAttemptCarriesTheSameBodyAndKey(t *testing.T) {
 	c, sc, _ := newScriptedClient(t, htmlStep(502), dropStep, problemStep(429, "rate_limited"), jsonStep(202, testVmAcceptedJSON))
 
@@ -968,8 +909,6 @@ func TestRetry_ATransportErrorThatNeverClearsSaysHowOftenItTried(t *testing.T) {
 	}
 }
 
-// The wait is never allowed to run past the context deadline: the last error is
-// returned at once instead. A real sleeper proves nothing slept.
 func TestRetry_ContextDeadlineShorterThanRetryAfterReturnsBeforeTheDeadline(t *testing.T) {
 	c, sc, _ := newScriptedClient(t, problemStep(429, "rate_limited", "Retry-After", "30"))
 	c.retry.sleep = sleepContext
@@ -1002,7 +941,6 @@ func TestRetry_WaitsWhenTheDeadlineAllowsIt(t *testing.T) {
 	}
 }
 
-// Cancelling the context (Ctrl-C) ends the wait at once.
 func TestRetry_ContextCancelledWhileWaitingReturnsPromptly(t *testing.T) {
 	c, sc, _ := newScriptedClient(t, problemStep(429, "rate_limited", "Retry-After", "20"))
 	c.retry.sleep = sleepContext
@@ -1046,8 +984,6 @@ func TestRetry_RetryAfterAsAnHTTPDate(t *testing.T) {
 	}
 }
 
-// Without a usable Retry-After the wait is exponential backoff with full
-// jitter: a random draw from [0, min(cap, base*2^n)).
 func TestRetry_BackoffIsExponentialFullJitterUpToTheCap(t *testing.T) {
 	c, _, log := newScriptedClient(t, problemStep(503, "dependency_unavailable"))
 	var ceilings []time.Duration
@@ -1074,7 +1010,6 @@ func TestRetry_BackoffIsExponentialFullJitterUpToTheCap(t *testing.T) {
 		}
 	}
 
-	// The cap: base 10s doubles to 20s and stays there.
 	c2, _, _ := newScriptedClient(t, problemStep(503, "dependency_unavailable"))
 	c2.retry.baseDelay = 10 * time.Second
 	var capped []time.Duration
@@ -1103,7 +1038,6 @@ func TestRetry_DefaultJitterIsUniformInZeroToMax(t *testing.T) {
 }
 
 func TestRetry_RetryAfterBeyondTheMaximumIsNotWaitedFor(t *testing.T) {
-	// 3600 is an hour; the other value overflows int64 and must saturate, not wrap into a short wait.
 	for _, seconds := range []string{"3600", "61", "99999999999999999999"} {
 		t.Run(seconds, func(t *testing.T) {
 			c, sc, log := newScriptedClient(t, problemStep(429, "rate_limited", "Retry-After", seconds))
@@ -1115,7 +1049,6 @@ func TestRetry_RetryAfterBeyondTheMaximumIsNotWaitedFor(t *testing.T) {
 		})
 	}
 
-	// The limit itself is still waited for.
 	c, sc, log := newScriptedClient(t, problemStep(429, "rate_limited", "Retry-After", "60"), jsonStep(200, testVmJSON))
 	if _, err := c.GetVm(context.Background(), "vm-1"); err != nil {
 		t.Fatalf("GetVm() error = %v", err)
@@ -1141,8 +1074,6 @@ func TestRetry_AnUnusableRetryAfterFallsBackToBackoff(t *testing.T) {
 	}
 }
 
-// Everything else is the caller's to handle: a 4xx is a decision about the
-// request, and a 500 or 501 says nothing about whether it ran.
 func TestRetry_OtherStatusesAreNotRetried(t *testing.T) {
 	for _, st := range []struct {
 		status int
@@ -1159,9 +1090,6 @@ func TestRetry_OtherStatusesAreNotRetried(t *testing.T) {
 	}
 }
 
-// --- diagnostics: say what to change, keep what the API said ---------------
-
-// failWith serves one problem+json answer with the given detail.
 func failWith(t *testing.T, status int, code, detail string) *Client {
 	t.Helper()
 	c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
@@ -1172,11 +1100,6 @@ func failWith(t *testing.T, status int, code, detail string) *Client {
 	return c
 }
 
-// permission_denied names the permission it wants (permissions.py); the
-// diagnostic adds the key scope that grants it: compute.* and operation.* come
-// with compute:write (compute:read for the reads), edge.* and network.* with
-// network:write (network:read for the reads), storage.* with storage:write
-// (storage:read for the reads).
 func TestAPIError_PermissionDeniedNamesTheScopeThatGrantsIt(t *testing.T) {
 	const compute, network, storage = "compute", "network", "storage"
 	cases := []struct {
@@ -1221,8 +1144,6 @@ func TestAPIError_PermissionDeniedNamesTheScopeThatGrantsIt(t *testing.T) {
 	}
 }
 
-// Creating, renaming and deleting a project is not part of compute:write: only the legacy write scope (and a role)
-// holds project.create, project.update and project.delete.
 func TestAPIError_ProjectWritesNeedTheLegacyWriteScope(t *testing.T) {
 	for _, perm := range []string{"project.create", "project.update", "project.delete"} {
 		detail := "this credential does not carry the '" + perm + "' permission"
@@ -1260,9 +1181,6 @@ func TestAPIError_UnauthorizedAsksYouToCheckTheKey(t *testing.T) {
 	}
 }
 
-// A stale generation on a hostname change is a race with another change of the instance: the
-// API tells the caller to retry with the new ETag, which a Terraform user cannot do, so the error
-// says what they can: run apply again.
 func TestAPIError_GenerationMismatchSaysToApplyAgain(t *testing.T) {
 	c := failWith(t, 412, "generation_mismatch", "the instance changed since it was read; retry with If-Match")
 
@@ -1294,7 +1212,6 @@ func TestAPIError_UnseenOrganizationPointsAtTheOrganizationSetting(t *testing.T)
 	}
 }
 
-// Everything else says what the API said and nothing more.
 func TestAPIError_OtherErrorsGetNoHint(t *testing.T) {
 	cases := []struct {
 		status       int
@@ -1315,8 +1232,6 @@ func TestAPIError_OtherErrorsGetNoHint(t *testing.T) {
 		}
 	}
 }
-
-// --- SSH keys (TF7 plan section 4) ---------------------------------------------
 
 func TestCreateSshKey_SendsTheKeyAndTheIdempotencyKeyAndParsesTheAnswer(t *testing.T) {
 	var gotMethod, gotPath, gotIdemp string
@@ -1392,8 +1307,6 @@ func TestGetAndDeleteSshKey_PathsAndAnswers(t *testing.T) {
 	}
 }
 
-// What the API refuses on an import comes back as the API said it, once: none
-// of these is something repeating the request could change.
 func TestCreateSshKey_RefusalsKeepTheAPIsWordsAndAreNotRetried(t *testing.T) {
 	for _, tc := range []struct {
 		status       int
@@ -1416,8 +1329,6 @@ func TestCreateSshKey_RefusalsKeepTheAPIsWordsAndAreNotRetried(t *testing.T) {
 		})
 	}
 }
-
-// --- the API key never reaches an error text (V4 I1) ------------------------------
 
 func TestAPIError_RawBodyNeverCarriesTheAPIKey(t *testing.T) {
 	const key = "vsk_unit-test-4f9a7c1e2b8d"
@@ -1458,7 +1369,6 @@ func TestAPIError_RawBodyNeverCarriesTheAPIKey(t *testing.T) {
 					t.Fatal("err = nil, want the API error")
 				}
 				msg := err.Error()
-				// Not even the start of it: a key cut by the truncation would leave one.
 				if strings.Contains(msg, key[:4]) {
 					t.Errorf("the API key (or a piece of it) is in the error: %q", msg)
 				}
@@ -1492,8 +1402,6 @@ func TestAPIError_RawBodyNeverCarriesTheAPIKey(t *testing.T) {
 	})
 }
 
-// --- giving up on a create that may have been applied (V5 I5) -----------------------
-
 const recoveryHint = "the first request may still have created the resource: " +
 	"if the next apply reports name_taken, find it in the panel or with the API " +
 	"and bring it under management with tofu import"
@@ -1503,16 +1411,12 @@ func keyedSshKeyCreate(c *Client) error {
 	return err
 }
 
-// A create that carries an Idempotency-Key and gives up on an answer that
-// leaves open that the API processed it (a lost answer, a gateway error, a
-// duplicate that is still being processed) says so, and says how to find what
-// it may have made. The API's own detail and request id stay in the message.
 func TestRecoveryHint_AKeyedCreateThatGivesUpMayHaveCreatedTheResource(t *testing.T) {
 	creates := map[string]func(*Client) error{"CreateVm": keyedCreate, "CreateSshKey": keyedSshKeyCreate}
 	failures := []struct {
 		name string
 		step func(http.ResponseWriter, *http.Request)
-		want string // what the message must still say before the hint
+		want string
 	}{
 		{"502 from a proxy", htmlStep(502), "virtscale API 502 error: <html><body>Bad Gateway</body></html>; gave up after 5 attempts; "},
 		{"504 from a proxy", htmlStep(504), "virtscale API 504 error: <html><body>Gateway Timeout</body></html>; gave up after 5 attempts; "},
@@ -1546,9 +1450,6 @@ func TestRecoveryHint_AKeyedCreateThatGivesUpMayHaveCreatedTheResource(t *testin
 	}
 }
 
-// The hint is about the create that was lost, nothing else: a 429 was refused
-// before it ran, not_ready and a refusal were decided, a read or a delete
-// creates nothing, and a bad certificate never reached the API.
 func TestRecoveryHint_OnlyWhenTheCreateMayHaveBeenApplied(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -1602,14 +1503,10 @@ func TestRecoveryHint_OnlyWhenTheCreateMayHaveBeenApplied(t *testing.T) {
 	})
 }
 
-// The other ways to stop short: a wait that would run past the deadline, a
-// Retry-After beyond the limit, and Ctrl-C. For a keyed create each leaves the
-// first request possibly applied.
 func TestRecoveryHint_AlsoWhenTheWaitCannotBeAfforded(t *testing.T) {
 	t.Run("the deadline is shorter than the wait", func(t *testing.T) {
 		c, sc, _ := newScriptedClient(t, problemStep(503, "dependency_unavailable", "Retry-After", "30"))
 		c.retry.sleep = sleepContext
-		// 30 seconds of Retry-After against 20 seconds of deadline: no need to be quick.
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
@@ -1632,7 +1529,6 @@ func TestRecoveryHint_AlsoWhenTheWaitCannotBeAfforded(t *testing.T) {
 		c, sc, _ := newScriptedClient(t, problemStep(502, "bad_gateway", "Retry-After", "20"))
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		// Ctrl-C arrives as the client starts to wait for the retry.
 		c.retry.sleep = func(ctx context.Context, _ time.Duration) error {
 			cancel()
 			return ctx.Err()
@@ -1647,8 +1543,6 @@ func TestRecoveryHint_AlsoWhenTheWaitCannotBeAfforded(t *testing.T) {
 	t.Run("cancelled while the request is out", func(t *testing.T) {
 		started := make(chan struct{})
 		c, _ := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
-			// The server only watches for a closed connection once the body has
-			// been read to its end.
 			_, _ = io.Copy(io.Discard, r.Body)
 			close(started)
 			select {
@@ -1669,8 +1563,6 @@ func TestRecoveryHint_AlsoWhenTheWaitCannotBeAfforded(t *testing.T) {
 	})
 }
 
-// A keyed DELETE that gives up changed nothing worth importing: the hint sends the user to another plan, not to look
-// for a resource the request may have created.
 func TestGiveUp_AKeyedDeleteDoesNotSendYouLookingForACreate(t *testing.T) {
 	c := failWith(t, 502, "bad_gateway", "the upstream is down")
 	c.retry.sleep = func(context.Context, time.Duration) error { return nil }

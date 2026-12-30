@@ -32,7 +32,6 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/client"
 )
 
-// Ensure InstanceResource satisfies the expected resource interfaces.
 var (
 	_ resource.Resource                   = &InstanceResource{}
 	_ resource.ResourceWithConfigure      = &InstanceResource{}
@@ -40,13 +39,8 @@ var (
 	_ resource.ResourceWithValidateConfig = &InstanceResource{}
 )
 
-// pollInterval is how often Create/Delete poll the API while waiting for a
-// vm to converge. It is a var, not a const, only so tests in this package
-// can shorten it; production code never overrides it.
 var pollInterval = 5 * time.Second
 
-// How long Create/Update and Delete wait for the platform. Vars, like pollInterval, only so that tests in this package
-// can shorten them; production code never overrides them.
 var (
 	createTimeout = 20 * time.Minute
 	deleteTimeout = 10 * time.Minute
@@ -56,19 +50,10 @@ const hostIDReplaceDescription = "If the configured value names another host (a 
 
 const pinnedResizeDescription = "An instance placed on a host (host_id) is replaced, never resized in place."
 
-// errInstanceBuildFailed is the sentinel WaitVm's done callback returns when
-// the observed vm reaches state "error" during create.
 var errInstanceBuildFailed = errors.New("instance entered error state")
 
-// vmNamePattern is the API's stored form of an instance name: a DNS label of
-// 1-63 characters (compute/naming.py NAME_RE).
 var vmNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-// vmNameValidator refuses, at plan time, a name the API would not store as
-// given. The API canonicalises names (trims, lower-cases, strips a trailing
-// ".virtscale.nl") and answers with the canonical one; the provider copies
-// that answer into state, so a name that is not already canonical would fail
-// the apply with "inconsistent result" after the instance has been created.
 type vmNameValidator struct{}
 
 func (vmNameValidator) Description(context.Context) string {
@@ -94,16 +79,10 @@ func (vmNameValidator) ValidateString(_ context.Context, req validator.StringReq
 	}
 }
 
-// hostnamePattern is the API's hostname rule: a dotted sequence of DNS labels,
-// at least two of them, the last starting with a letter.
 var hostnamePattern = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-// maxHostnameLen is the API's ceiling on a hostname, in characters.
 const maxHostnameLen = 253
 
-// hostnameValidator refuses, at plan time, a hostname the API would not store:
-// one that does not match its pattern, or is longer than 253 characters. Only a
-// known, non-null value is checked.
 type hostnameValidator struct{}
 
 func (hostnameValidator) Description(context.Context) string {
@@ -131,11 +110,8 @@ func (hostnameValidator) ValidateString(_ context.Context, req validator.StringR
 	}
 }
 
-// maxSSHKeys is how many keys the API gives one instance.
 const maxSSHKeys = 10
 
-// sshKeyCountValidator refuses, at plan time, more than 10 names in ssh_keys,
-// with the API's own sentence (422 too_many_ssh_keys), before anything is sent.
 type sshKeyCountValidator struct{}
 
 func (sshKeyCountValidator) Description(context.Context) string {
@@ -159,9 +135,6 @@ func (sshKeyCountValidator) ValidateList(_ context.Context, req validator.ListRe
 	}
 }
 
-// sshKeyUniqueValidator refuses, at plan time, a name that is listed twice in
-// ssh_keys, with the API's own sentence (422 duplicate_ssh_key). A name that is
-// not known yet cannot be compared.
 type sshKeyUniqueValidator struct{}
 
 func (sshKeyUniqueValidator) Description(context.Context) string {
@@ -196,11 +169,8 @@ func (sshKeyUniqueValidator) ValidateList(_ context.Context, req validator.ListR
 	}
 }
 
-// maxUserDataBytes is the API's ceiling on user_data once decoded (32 KiB). The attribute holds the plain text, so
-// its length in bytes is the decoded size.
 const maxUserDataBytes = 32 * 1024
 
-// userDataSizeValidator refuses, at plan time, a user_data the API would refuse with 422 user_data_invalid for its size.
 type userDataSizeValidator struct{}
 
 func (userDataSizeValidator) Description(context.Context) string {
@@ -221,8 +191,6 @@ func (userDataSizeValidator) ValidateString(_ context.Context, req validator.Str
 	}
 }
 
-// onlyTrueValidator refuses, at plan time, delete_on_termination = false: the platform always deletes the root volume
-// with the instance, so there is nothing else to ask for.
 type onlyTrueValidator struct{}
 
 func (onlyTrueValidator) Description(context.Context) string { return "only true" }
@@ -236,18 +204,14 @@ func (onlyTrueValidator) ValidateBool(_ context.Context, req validator.BoolReque
 	}
 }
 
-// InstanceResource implements the virtscale_instance resource.
 type InstanceResource struct {
 	client *client.Client
 }
 
-// NewInstanceResource is the resource.Resource factory registered by the
-// provider.
 func NewInstanceResource() resource.Resource {
 	return &InstanceResource{}
 }
 
-// instanceResourceModel mirrors the virtscale_instance schema.
 type instanceResourceModel struct {
 	ID             types.String `tfsdk:"id"`
 	Name           types.String `tfsdk:"name"`
@@ -272,15 +236,11 @@ type instanceResourceModel struct {
 	WorkloadType          types.String `tfsdk:"workload_type"`
 	DisableAPITermination types.Bool   `tfsdk:"disable_api_termination"`
 
-	// HostID and RootBlockDevice are for internal organizations (host placement and a host-local volume); an instance
-	// that uses neither has a null host_id and an empty root_block_device.
 	HostID           types.String `tfsdk:"host_id"`
 	RootBlockDevice  types.List   `tfsdk:"root_block_device"`
 	NetworkInterface types.List   `tfsdk:"network_interface"`
 }
 
-// networkInterfaceModel is one network_interface block: what the create asked for on interface i of the network profile.
-// Entries are the API's, so they are optional only: what a block leaves out the platform chooses, and is read back as null.
 type networkInterfaceModel struct {
 	PrivateIP           types.String `tfsdk:"private_ip"`
 	MACAddress          types.String `tfsdk:"mac_address"`
@@ -297,7 +257,6 @@ var networkInterfaceAttrTypes = map[string]attr.Type{
 
 var networkInterfaceObjectType = types.ObjectType{AttrTypes: networkInterfaceAttrTypes}
 
-// networkInterfacesOf is the blocks of list, in order; none for a list that is null or unknown.
 func networkInterfacesOf(ctx context.Context, list types.List) ([]networkInterfaceModel, diag.Diagnostics) {
 	if list.IsNull() || list.IsUnknown() {
 		return nil, nil
@@ -307,15 +266,8 @@ func networkInterfacesOf(ctx context.Context, list types.List) ([]networkInterfa
 	return blocks, diags
 }
 
-// macAddressRegexp is a MAC address as the provider keeps it, six pairs split by colons: the API also takes hyphens but
-// stores colons, which would come back different from the configuration.
 var macAddressRegexp = regexp.MustCompile(`^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$`)
 
-// networkInterfacesReplace replaces the instance when the blocks differ from the ones the state holds: the API sets the
-// interfaces at create and never changes them. Blocks taken out of the configuration keep the instance, as for any
-// optional value (the state forgets them), and blocks added to an instance that has none replace it. Values are compared
-// as the API reads them back: a MAC without regard to case, the secondary addresses as a set, source_dest_check true
-// when the block leaves it out.
 type networkInterfacesReplace struct{}
 
 func (networkInterfacesReplace) Description(context.Context) string {
@@ -343,7 +295,6 @@ func (networkInterfacesReplace) PlanModifyList(ctx context.Context, req planmodi
 	}
 }
 
-// networkInterfaceDiffers compares a configured block with the one in state; a value that is not known yet differs.
 func networkInterfaceDiffers(c, h networkInterfaceModel) bool {
 	if c.PrivateIP.IsUnknown() || c.MACAddress.IsUnknown() || c.SecondaryPrivateIPs.IsUnknown() || c.SourceDestCheck.IsUnknown() {
 		return true
@@ -355,11 +306,6 @@ func networkInterfaceDiffers(c, h networkInterfaceModel) bool {
 		(c.SourceDestCheck.IsNull() || c.SourceDestCheck.ValueBool()) != h.SourceDestCheck.ValueBool()
 }
 
-// networkInterfacesFromAPI is network_interface as the model should hold it after a create, an update or a read, given
-// the blocks it has and the interfaces the API reports (what the create asked for). A model with no blocks keeps none:
-// its configuration names none, and blocks cannot be computed, so filling them in on every Read would plan their removal
-// on every run. An instance whose interfaces the API reports but whose configuration names none therefore plans no
-// replacement. The blocks the model has are refreshed from the API (see networkInterfaceBlocks).
 func networkInterfacesFromAPI(current types.List, api []client.NetworkInterface) types.List {
 	if current.IsNull() || current.IsUnknown() || len(current.Elements()) == 0 {
 		return types.ListValueMust(networkInterfaceObjectType, []attr.Value{})
@@ -367,9 +313,6 @@ func networkInterfacesFromAPI(current types.List, api []client.NetworkInterface)
 	return networkInterfaceBlocks(current.Elements(), api)
 }
 
-// networkInterfaceBlocks builds the blocks from the interfaces the API reports. A MAC that the corresponding held block
-// has in another case keeps its spelling, and a secondary list the API reports empty stays null (or empty) as the held
-// block has it; with nothing held the API's values are used as they are.
 func networkInterfaceBlocks(held []attr.Value, api []client.NetworkInterface) types.List {
 	blocks := make([]attr.Value, len(api))
 	for i, nic := range api {
@@ -409,8 +352,6 @@ func networkInterfaceBlocks(held []attr.Value, api []client.NetworkInterface) ty
 	return types.ListValueMust(networkInterfaceObjectType, blocks)
 }
 
-// rootBlockDeviceModel is one root_block_device block: another spelling of storage_pool and disk_gb, like AWS's
-// root_block_device. delete_on_termination is always true: the API deletes the root volume with the instance.
 type rootBlockDeviceModel struct {
 	VolumeType          types.String `tfsdk:"volume_type"`
 	VolumeSize          types.Int64  `tfsdk:"volume_size"`
@@ -423,7 +364,6 @@ var rootBlockDeviceAttrTypes = map[string]attr.Type{
 
 var rootBlockDeviceObjectType = types.ObjectType{AttrTypes: rootBlockDeviceAttrTypes}
 
-// rootBlockDeviceOf is the block of list, when there is one (the schema allows at most one).
 func rootBlockDeviceOf(ctx context.Context, list types.List) (rootBlockDeviceModel, bool, diag.Diagnostics) {
 	var blocks []rootBlockDeviceModel
 	if list.IsNull() || list.IsUnknown() {
@@ -436,13 +376,8 @@ func rootBlockDeviceOf(ctx context.Context, list types.List) (rootBlockDeviceMod
 	return blocks[0], true, diags
 }
 
-// hostIDRegexp is the API's rule for host_id: one plain host name, not case sensitive.
 var hostIDRegexp = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,62}$`)
 
-// replaceWhenPinned makes a different vcpus or memory_mb replace an instance that is placed on a host, in the
-// configuration or in state (a host line taken out keeps the host): the API never resizes such an instance in place,
-// because a cold resize may land on another host (409 resize_not_available). It reads config and state, not the plan,
-// where a host that the configuration leaves out is unknown while the resource changes.
 func replaceWhenPinned(ctx context.Context, req planmodifier.Int64Request, resp *int64planmodifier.RequiresReplaceIfFuncResponse) {
 	var configured, held types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("host_id"), &configured)...)
@@ -450,18 +385,10 @@ func replaceWhenPinned(ctx context.Context, req planmodifier.Int64Request, resp 
 	resp.RequiresReplace = !configured.IsNull() || !held.IsNull()
 }
 
-// replaceWhenAnotherHost replaces the instance for a configured host_id that names another host than the one it is on.
-// The API takes a host without regard to case and answers in its own spelling, so a change of case alone is not another
-// host: it is an update in place that changes nothing.
 func replaceWhenAnotherHost(_ context.Context, req planmodifier.StringRequest, resp *stringplanmodifier.RequiresReplaceIfFuncResponse) {
 	resp.RequiresReplace = !req.ConfigValue.IsNull() && !strings.EqualFold(req.PlanValue.ValueString(), req.StateValue.ValueString())
 }
 
-// rootBlockDeviceReplaces decides when the block replaces the instance. It is another spelling of storage_pool and
-// disk_gb, which replace by themselves, so: no block in the configuration changes nothing (a block taken out for the
-// same two values is no new disk); a block replaces when a value it sets differs from the one the state's block holds,
-// or, when the state has no block (an import, or a configuration that used storage_pool and disk_gb until now), from the
-// instance's own storage_pool and disk_gb. A value the block leaves out is the API's choice and never a change.
 type rootBlockDeviceReplaces struct{}
 
 func (rootBlockDeviceReplaces) Description(context.Context) string {
@@ -493,21 +420,10 @@ func (rootBlockDeviceReplaces) PlanModifyList(ctx context.Context, req planmodif
 	resp.RequiresReplace = poolDiffers || sizeDiffers
 }
 
-// Metadata sets the resource's type name to <provider type name>_instance.
 func (r *InstanceResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_instance"
 }
 
-// Schema declares the virtscale_instance attributes. Every required and optional attribute forces replacement, except
-// hostname and disable_api_termination (one PATCH, one PUT) and vcpus and memory_mb (a cold resize).
-//
-// The sizes, storage_pool, network_profile, instance_type and workload_type are optional because the API picks what a
-// create leaves out (customer API compute.py _check_create_shape, domain/compute/vms.py create_vm_request): an instance
-// type fills the three sizes and, unless a pool is named, the pool of its own; a profile left out is the first one the
-// organization may use in the region. They are computed too, so the chosen values are read back into state, and keep
-// their value across plans (UseStateForUnknown). Those that replace the instance do so only when the configuration sets
-// a value that differs (RequiresReplaceIfConfigured): a value left out of the configuration is the API's to choose, not
-// a change.
 func (r *InstanceResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "A VirtScale compute instance (VM).\n\n" +
@@ -582,7 +498,6 @@ func (r *InstanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					"instance. The platform may require a type, in which case it refuses vcpus, memory_mb and " +
 					"disk_gb with 422 instance_type_required. Production has no orderable types yet: a type is " +
 					"refused there with 422 instance_type_unpriced, so give the sizes instead.",
-				// An empty string is not a choice: the API would pick a value and the apply would fail as inconsistent.
 				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
@@ -633,7 +548,6 @@ func (r *InstanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					"instance_type, the API uses the type's own pool; with vcpus, memory_mb and disk_gb it is " +
 					"required. State holds the pool the instance is on. Naming a different pool replaces the " +
 					"instance; removing the line keeps the pool.",
-				// An empty string is not a choice: the API would pick a value and the apply would fail as inconsistent.
 				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
@@ -648,7 +562,6 @@ func (r *InstanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 					"first profile your organization may use in the region on the hosts the instance is placed on. " +
 					"State holds the profile the instance is on. Naming a different profile replaces the instance; " +
 					"removing the line keeps the profile.",
-				// An empty string is not a choice: the API would pick a value and the apply would fail as inconsistent.
 				Validators: []validator.String{stringvalidator.LengthAtLeast(1)},
 				PlanModifiers: []planmodifier.String{
 					stringplanmodifier.UseStateForUnknown(),
@@ -794,8 +707,6 @@ func (r *InstanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 				PlanModifiers: []planmodifier.List{rootBlockDeviceReplaces{}},
 				NestedObject: schema.NestedBlockObject{
 					Attributes: map[string]schema.Attribute{
-						// No UseStateForUnknown on the three: for a block the state does not have yet (an import being
-						// adopted) it would copy a null, and the apply would answer with a value.
 						"volume_type": schema.StringAttribute{
 							Optional: true,
 							Computed: true,
@@ -872,10 +783,6 @@ func (r *InstanceResource) Schema(_ context.Context, _ resource.SchemaRequest, r
 	}
 }
 
-// ValidateConfig refuses, at plan time, the ways of sizing an instance the API refuses (compute.py
-// _check_create_shape): an instance type together with any of the three sizes, none of the four, or sizes that are not
-// all given with a storage pool. It judges only what is known: a value that is unknown now (a type taken from a data
-// source) is left to the API, which stays the authority and answers every other refusal itself.
 func (r *InstanceResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var c instanceResourceModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &c)...)
@@ -883,8 +790,6 @@ func (r *InstanceResource) ValidateConfig(ctx context.Context, req resource.Vali
 		return
 	}
 
-	// An interface that is not filtered takes no secondary address (the API: allowed address pairs exist only on a
-	// filtered port); said here with the field, before anything is sent.
 	nics, diags := networkInterfacesOf(ctx, c.NetworkInterface)
 	resp.Diagnostics.Append(diags...)
 	for i, nic := range nics {
@@ -896,7 +801,6 @@ func (r *InstanceResource) ValidateConfig(ctx context.Context, req resource.Vali
 		}
 	}
 
-	// The block is another spelling of storage_pool and disk_gb: the two are the same fields, so it does not go with them.
 	pool, disk := c.StoragePool, c.DiskGB
 	block, hasBlock, diags := rootBlockDeviceOf(ctx, c.RootBlockDevice)
 	resp.Diagnostics.Append(diags...)
@@ -944,7 +848,6 @@ func (r *InstanceResource) ValidateConfig(ctx context.Context, req resource.Vali
 	}
 }
 
-// Configure receives the shared *client.Client the provider built.
 func (r *InstanceResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return
@@ -961,10 +864,6 @@ func (r *InstanceResource) Configure(_ context.Context, req resource.ConfigureRe
 	r.client = c
 }
 
-// Create sends the create request with a fresh idempotency key, saves the
-// id immediately so a failed wait still leaves destroy something to clean
-// up, then waits for the vm to reach state running (or fail on state
-// error).
 func (r *InstanceResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan instanceResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -979,7 +878,6 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 			return
 		}
 	}
-	// What the configuration asked for, before the model is overwritten with what the API reports (not protected yet).
 	protect := plan.DisableAPITermination.ValueBool()
 
 	idempotencyKey, err := newIdempotencyKey()
@@ -988,22 +886,17 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	// hostname is sent only when the configuration gave one: an omitted
-	// hostname is left out of the body entirely, so the instance has no hostname.
 	var hostname *string
 	if !plan.Hostname.IsNull() && !plan.Hostname.IsUnknown() {
 		h := plan.Hostname.ValueString()
 		hostname = &h
 	}
 
-	// user_data travels as standard base64 of the configured text (the API's own encoding rule); left out, it is not sent.
 	var userData string
 	if !plan.UserData.IsNull() && !plan.UserData.IsUnknown() {
 		userData = base64.StdEncoding.EncodeToString([]byte(plan.UserData.ValueString()))
 	}
 
-	// The root_block_device block is another spelling of storage_pool and disk_gb (the configuration has one or the
-	// other, ValidateConfig); what it leaves out is unknown here, like any optional value.
 	pool, diskGB := plan.StoragePool.ValueString(), int(plan.DiskGB.ValueInt64())
 	block, hasBlock, diags := rootBlockDeviceOf(ctx, plan.RootBlockDevice)
 	resp.Diagnostics.Append(diags...)
@@ -1014,7 +907,6 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		pool, diskGB = block.VolumeType.ValueString(), int(block.VolumeSize.ValueInt64())
 	}
 
-	// One entry per network_interface block, in order; the API stores a MAC in lower case.
 	nicModels, diags := networkInterfacesOf(ctx, plan.NetworkInterface)
 	resp.Diagnostics.Append(diags...)
 	var nics []client.NetworkInterface
@@ -1035,8 +927,6 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	// The optional attributes the configuration left out are unknown in the plan, and read as "" or 0 here: the client
-	// leaves those out of the body, and the API chooses them.
 	vm, _, err := r.client.CreateVm(ctx, client.VmCreateRequest{
 		Name:           plan.Name.ValueString(),
 		Image:          plan.Image.ValueString(),
@@ -1060,8 +950,6 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	// Persist everything we know right away: if the wait below fails,
-	// destroy still has an id (and the rest) to work with.
 	applyVmToModel(&plan, vm)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	if resp.Diagnostics.HasError() {
@@ -1105,9 +993,6 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 		return
 	}
 
-	// The protection is set once the instance runs, so a build that fails is never left protected. If it cannot be set
-	// the instance stays in the state (saved above, unprotected): the error is Terraform's taint, and the next apply or
-	// a destroy finds it.
 	protected, err := r.setProtection(ctx, final.ID, true)
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to Protect Instance",
@@ -1118,8 +1003,6 @@ func (r *InstanceResource) Create(ctx context.Context, req resource.CreateReques
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// setProtection switches the delete guard of instance id, with a fresh Idempotency-Key (setting a flag is idempotent, so
-// a lost answer may be asked again).
 func (r *InstanceResource) setProtection(ctx context.Context, id string, protected bool) (*client.Vm, error) {
 	key, err := newIdempotencyKey()
 	if err != nil {
@@ -1128,10 +1011,6 @@ func (r *InstanceResource) setProtection(ctx context.Context, id string, protect
 	return r.client.SetVmProtection(ctx, id, protected, key)
 }
 
-// resizeInstance asks for a new size and waits until the instance reports it and is back in a stable state, running or
-// stopped as it was. The platform restarts the instance for a resize and reverts one it cannot complete: the revert shows
-// as a failed operation with the instance still at its old size, which is an error here. An instance that ends in state
-// error is one too.
 func (r *InstanceResource) resizeInstance(ctx context.Context, id string, vcpus, memoryMB int64) (*client.Vm, error) {
 	key, err := newIdempotencyKey()
 	if err != nil {
@@ -1166,8 +1045,6 @@ func (r *InstanceResource) resizeInstance(ctx context.Context, id string, vcpus,
 	})
 }
 
-// Read refreshes state from the API. The 404 that says the vm is gone, or state
-// "deleted", removes the resource from state; any other 404 is an error.
 func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state instanceResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -1190,21 +1067,12 @@ func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, r
 		return
 	}
 
-	// image is a create-time input (plan D4): Read never overwrites it once
-	// there is a prior value to preserve. The one exception is import, where
-	// state.Image starts empty -- this seeds it once from the observed
-	// image_id so ImportStateVerify has something to compare against.
-	// There is no image-drift detection in v0 (see the image attribute's own
-	// description); what the instance is actually running is reported
-	// separately via image_name, which applyVmToModel always refreshes.
 	if state.Image.IsNull() || state.Image.ValueString() == "" {
 		state.Image = types.StringValue(vm.Image.ImageID)
 	}
 
 	applyVmToModel(&state, vm)
 
-	// ssh_keys follows ssh_key_names, so that an imported instance has its keys
-	// and does not plan a replacement for them (M14).
 	sshKeys, diags := sshKeysFromAPI(ctx, state.SSHKeys, vm.SSHKeyNames)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
@@ -1215,15 +1083,6 @@ func (r *InstanceResource) Read(ctx context.Context, req resource.ReadRequest, r
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// sshKeysFromAPI is ssh_keys as Read stores it, given what the state holds and
-// the names the API reports (VmOut.ssh_key_names, a launch-time snapshot).
-//
-//   - No names: null, so a configuration that does not mention keys has nothing
-//     to change. A configured empty list stays an empty list.
-//   - The names the state already holds, in whatever order the API gives them:
-//     the state's list, so a deployment that sorts them does not make every plan
-//     replace the instance.
-//   - Anything else (an import, or a list that differs): what the API reports.
 func sshKeysFromAPI(ctx context.Context, current types.List, names []string) (types.List, diag.Diagnostics) {
 	if len(names) == 0 {
 		if !current.IsNull() && !current.IsUnknown() && len(current.Elements()) == 0 {
@@ -1241,7 +1100,6 @@ func sshKeysFromAPI(ctx context.Context, current types.List, names []string) (ty
 	return types.ListValueFrom(ctx, types.StringType, names)
 }
 
-// sameNames reports whether a and b hold the same names, in any order.
 func sameNames(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -1261,11 +1119,6 @@ func sameNames(a, b []string) bool {
 	return true
 }
 
-// Update carries out the in-place changes: a hostname (one PATCH, with the generation of a fresh read as its
-// precondition), disable_api_termination (one PUT) and vcpus or memory_mb (one resize, waited for: the instance
-// restarts). Each is sent only when the plan differs from the state; everything else forces replacement, so a plan that
-// reaches Update changes nothing else -- and when it changes none of these, the computed values the plan left unknown
-// are resolved from a read instead.
 func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan, prior instanceResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -1278,9 +1131,6 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 	var vm *client.Vm
 
 	if hostnameChanged(plan.Hostname, prior.Hostname) {
-		// The generation the PATCH must carry is read fresh, not taken from
-		// the state: the instance may have moved on since the last refresh,
-		// and a stale If-Match would be refused with 412 generation_mismatch.
 		current, err := r.client.GetVm(ctx, id)
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to Update Instance", apiErrorDetail(err))
@@ -1327,15 +1177,11 @@ func (r *InstanceResource) Update(ctx context.Context, req resource.UpdateReques
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// sizeChanged reports whether the plan asks for a vcpus or memory_mb the state does not hold. Both are known in a plan
-// that reaches Update (configured, or kept from the state).
 func sizeChanged(plan, prior instanceResourceModel) bool {
 	return !plan.VCPUs.IsUnknown() && !plan.MemoryMB.IsUnknown() &&
 		(plan.VCPUs.ValueInt64() != prior.VCPUs.ValueInt64() || plan.MemoryMB.ValueInt64() != prior.MemoryMB.ValueInt64())
 }
 
-// hostnameChanged reports whether planned differs from prior: a known,
-// non-null planned hostname that the prior state does not already hold.
 func hostnameChanged(planned, prior types.String) bool {
 	if planned.IsNull() || planned.IsUnknown() {
 		return false
@@ -1346,10 +1192,6 @@ func hostnameChanged(planned, prior types.String) bool {
 	return planned.ValueString() != prior.ValueString()
 }
 
-// Delete requests deletion and waits for the vm to report state deleted or
-// disappear entirely. The 404 that says the vm is gone counts as done, and so
-// does a 409 that turns out to mean the vm is already being deleted (see
-// removalAlreadyUnderway). A 404 about anything else is an error.
 func (r *InstanceResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state instanceResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -1377,14 +1219,6 @@ func (r *InstanceResource) Delete(ctx context.Context, req resource.DeleteReques
 	}
 }
 
-// removalAlreadyUnderway reports whether err, from a DELETE, only says that the
-// vm is already on its way out. The API allows one operation per vm, so a
-// second DELETE while the first runs is 409 operation_in_flight -- what an
-// interrupted destroy meets on its next run, and what a DELETE retried after a
-// lost response meets. Other 409s are real refusals (vm_protected,
-// vm_action_not_allowed, an operation that is not a delete), so the vm is read
-// back before the 409 is believed: it is underway only when it is gone, or the
-// delete is recorded (desired_state deleted) or running (deleting).
 func (r *InstanceResource) removalAlreadyUnderway(ctx context.Context, id string, err error) bool {
 	var apiErr *client.APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusConflict {
@@ -1400,18 +1234,14 @@ func (r *InstanceResource) removalAlreadyUnderway(ctx context.Context, id string
 	return vm.DesiredState == "deleted" || vm.State == "deleting" || vm.State == "deleted"
 }
 
-// ImportState imports by id, and reads the network interfaces back from the API: an import has no configuration to
-// compare with, so a configuration that names the same interfaces must find them in state to plan no changes (it would
-// plan a replacement). It is done here and not in Read, which cannot tell an import from a state whose blocks were
-// forgotten (the state stores no blocks as null): refilling them on every Read would plan their removal every run.
 func (r *InstanceResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
-	if resp.Diagnostics.HasError() || r.client == nil { // no client: the provider was not configured (Configure got no provider data)
+	if resp.Diagnostics.HasError() || r.client == nil {
 		return
 	}
 	vm, err := r.client.GetVm(ctx, req.ID)
 	if client.IsNotFound(err, client.ResourceVm) {
-		return // Read reports an instance that is not there
+		return
 	}
 	if err != nil {
 		resp.Diagnostics.AddError("Unable to Read Instance", apiErrorDetail(err))
@@ -1422,14 +1252,6 @@ func (r *InstanceResource) ImportState(ctx context.Context, req resource.ImportS
 	}
 }
 
-// applyVmToModel copies observed API state into model. It never touches user_data (the API never returns it) or
-// image: Create must leave image at the planned value (the framework's own
-// consistency check aborts the apply with "Provider produced inconsistent
-// result" if a Required, non-Computed attribute changes after apply), and
-// per plan D4 Read never overwrites it either -- only Read's caller seeds it
-// once, on import, when there is no prior value -- see Read. image_name is
-// always refreshed here: it is purely informational and carries no
-// consistency constraint of its own.
 func applyVmToModel(model *instanceResourceModel, vm *client.Vm) {
 	model.ID = types.StringValue(vm.ID)
 	model.Name = types.StringValue(vm.Name)
@@ -1470,9 +1292,6 @@ func applyVmToModel(model *instanceResourceModel, vm *client.Vm) {
 		model.PrivateIPv4 = types.StringValue("")
 	}
 
-	// The API answers a host in its own spelling and takes it without regard to case: a host the model already holds
-	// in another case is the same host, and keeps the spelling it was configured with (a create must return what was
-	// planned).
 	switch {
 	case vm.HostID == nil:
 		model.HostID = types.StringNull()
@@ -1481,8 +1300,6 @@ func applyVmToModel(model *instanceResourceModel, vm *client.Vm) {
 		model.HostID = types.StringValue(*vm.HostID)
 	}
 
-	// root_block_device is filled in only when the model has the block (the configuration uses it, or the state does):
-	// an imported instance has none, and a configuration that spells the disk as storage_pool and disk_gb stays as is.
 	blocks := []attr.Value{}
 	if !model.RootBlockDevice.IsNull() && !model.RootBlockDevice.IsUnknown() && len(model.RootBlockDevice.Elements()) > 0 {
 		blocks = append(blocks, types.ObjectValueMust(rootBlockDeviceAttrTypes, map[string]attr.Value{
@@ -1503,9 +1320,6 @@ func ptrOrEmpty(s *string) string {
 	return *s
 }
 
-// apiErrorDetail renders a *client.APIError's own formatted message
-// (including the problem+json detail and code) when err is one, and falls
-// back to err.Error() otherwise.
 func apiErrorDetail(err error) string {
 	var apiErr *client.APIError
 	if errors.As(err, &apiErr) {
@@ -1514,13 +1328,12 @@ func apiErrorDetail(err error) string {
 	return err.Error()
 }
 
-// newIdempotencyKey returns a fresh UUIDv4, generated from crypto/rand.
 func newIdempotencyKey() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return "", fmt.Errorf("generate idempotency key: %w", err)
 	}
-	b[6] = (b[6] & 0x0f) | 0x40 // version 4
-	b[8] = (b[8] & 0x3f) | 0x80 // variant 10xx
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }

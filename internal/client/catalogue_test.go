@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// serve answers every request with the given status and body and records the path and query of the last one.
 func serve(t *testing.T, status int, body string) (*Client, *string) {
 	t.Helper()
 	var seen string

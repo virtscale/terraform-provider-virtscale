@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-// The live job's script (ci/provider-staging-live.sh) only ever runs on protected main with the staging key, so the part
-// that decides what a run left behind is tested here: its own text is extracted and run against a local API.
-
-// scriptCounting is the text of the script from api_get up to, not including, the first call of leftovers.
 func scriptCounting(t *testing.T) string {
 	t.Helper()
 	b, err := os.ReadFile("../../ci/provider-staging-live.sh")
@@ -28,12 +24,11 @@ func scriptCounting(t *testing.T) string {
 	return text[start:end]
 }
 
-// runCounting runs leftovers against a server that answers the given path to JSON (status 200) or to a status.
 func runCounting(t *testing.T, answers map[string]any) (stdout, stderr string, ok bool) {
 	t.Helper()
 	for _, tool := range []string{"sh", "jq", "curl"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			if os.Getenv("CI") != "" { // the pipeline installs jq: a missing tool must not turn these tests off unseen
+			if os.Getenv("CI") != "" {
 				t.Fatalf("%s is not on PATH in CI; the counting of the live script would go untested", tool)
 			}
 			t.Skipf("%s is not on PATH; the counting of the live script is tested where it is", tool)
@@ -79,7 +74,7 @@ func TestLiveScriptCountsOnlyWhatARunLeavesBehind(t *testing.T) {
 		"/v1/orgs/o1/s3/buckets": `{"items":[{"name":"tf-live-c","state":"active"},{"name":"tf-live-d","state":"deleting_soft"},` +
 			`{"name":"tf-live-e","state":"purged"},{"name":"other","state":"active"}]}`,
 		"/v1/projects/p1/vpcs": `{"items":[{"name":"tf-live-f"},{"name":"other"},{"name":"tf-other"}]}`,
-		"/v1/projects/p2/vpcs": http.StatusServiceUnavailable, // VPCs are not switched on for that project
+		"/v1/projects/p2/vpcs": http.StatusServiceUnavailable,
 	}
 	out, errs, ok := runCounting(t, answers)
 	if !ok || out != "ssh_keys=1 projects=1 instances=0 buckets=1 vpcs=1" {

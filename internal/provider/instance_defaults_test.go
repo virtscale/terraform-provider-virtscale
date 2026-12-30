@@ -1,9 +1,5 @@
 package provider
 
-// The create-without-ids behaviour of virtscale_instance: storage_pool, network_profile and the three sizes are
-// optional, the API fills in what is left out (customer API compute.py _check_create_shape and domain/compute/vms.py
-// create_vm_request), and the provider reads the chosen values back. The fake applies the same rules.
-
 import (
 	"fmt"
 	"net/http"
@@ -14,8 +10,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
 
-// testAccInstanceBare is a virtscale_instance named test in region with image-1 and only the given extra lines, so a
-// test says exactly which of the optional attributes it sets.
 func testAccInstanceBare(fake *fakeAPI, name, region, lines string) string {
 	return testAccProviderBlock(fake) + fmt.Sprintf(`
 resource "virtscale_instance" "test" {
@@ -29,8 +23,6 @@ resource "virtscale_instance" "test" {
 
 const instanceRes = "virtscale_instance.test"
 
-// TestFakeAPI_CreateShapeAndDefaults pins the fake to the real create: which bodies it accepts, what a type fills in
-// and the defaults for the pool and the profile.
 func TestFakeAPI_CreateShapeAndDefaults(t *testing.T) {
 	f := newFakeAPI(t, "good-key", testOrgID)
 	body := func(extra string) string {
@@ -87,8 +79,6 @@ func TestFakeAPI_CreateShapeAndDefaults(t *testing.T) {
 	}
 }
 
-// A type alone is the whole first VM: no pool, no profile, no sizes. The API's choices are read back, the next plan is
-// empty and an import finds the same values.
 func TestAccInstanceDefaults_AnInstanceTypeAloneIsEnough(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := testAccInstanceBare(fake, "first-vm", "gro", `instance_type = "g1-small"`)
@@ -122,7 +112,6 @@ func TestAccInstanceDefaults_AnInstanceTypeAloneIsEnough(t *testing.T) {
 	}
 }
 
-// Raw sizes still work, with the pool the API cannot guess; the profile is the API's default.
 func TestAccInstanceDefaults_RawSizesNeedOnlyAPool(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := testAccInstanceBare(fake, "sized-vm", "gro", `
@@ -150,8 +139,6 @@ func TestAccInstanceDefaults_RawSizesNeedOnlyAPool(t *testing.T) {
 	})
 }
 
-// A pool or profile the user names is theirs: a different one replaces the instance. One they leave out is the API's:
-// taking the line out again plans nothing.
 func TestAccInstanceDefaults_ANamedPoolOrProfileStillReplaces(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	with := func(pool, profile string) string {
@@ -193,8 +180,6 @@ func TestAccInstanceDefaults_ANamedPoolOrProfileStillReplaces(t *testing.T) {
 	}
 }
 
-// A different type is a replacement, and the sizes of the new one are what ends up in state: the old ones must not be
-// carried over into the plan.
 func TestAccInstanceDefaults_ChangingTheTypeReplacesAndReadsTheNewSizes(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -223,7 +208,6 @@ func TestAccInstanceDefaults_ChangingTheTypeReplacesAndReadsTheNewSizes(t *testi
 	})
 }
 
-// A type taken from the catalogue data source is unknown while the configuration is validated, and must pass.
 func TestAccInstanceDefaults_ATypeFromTheCatalogueIsAccepted(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -242,7 +226,6 @@ data "virtscale_instance_types" "gro" {
 	})
 }
 
-// The combinations the API refuses are refused at plan time with its sentences, before anything is built.
 func TestAccInstanceDefaults_ImpossibleShapesAreRefusedAtPlanTime(t *testing.T) {
 	cases := []struct{ name, lines, want string }{
 		{"a type and a size", `
@@ -276,8 +259,6 @@ func TestAccInstanceDefaults_ImpossibleShapesAreRefusedAtPlanTime(t *testing.T) 
 	}
 }
 
-// An empty string is not a choice: it would plan a create and then fail with "inconsistent result after apply", because
-// the API answers with the value it picked. It is refused at plan time instead.
 func TestAccInstanceDefaults_AnEmptyTypePoolOrProfileIsRefusedAtPlanTime(t *testing.T) {
 	cases := []struct{ attr, lines string }{
 		{"instance_type", `instance_type = ""`},
@@ -302,7 +283,6 @@ func TestAccInstanceDefaults_AnEmptyTypePoolOrProfileIsRefusedAtPlanTime(t *test
 	}
 }
 
-// What the API decides stays the API's: a type it does not know, or does not sell in the region, is its 422.
 func TestAccInstanceDefaults_TheAPIsRefusalsAreShown(t *testing.T) {
 	cases := []struct{ name, region, instanceType, want string }{
 		{"an unknown type", "gro", "no-such-type", "instance type 'no-such-type' is not available in gro"},

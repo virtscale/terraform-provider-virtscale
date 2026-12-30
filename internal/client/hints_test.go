@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// A definitive answer is not a retried one: a 429 that clears into a 422 returns the 422 as the API worded it, with no
-// "gave up" suffix; the suffix is for the error that kept coming back.
 func TestGiveUp_ADefinitiveAnswerAfterAThrottleHasNoGaveUpSuffix(t *testing.T) {
 	c, sc, _ := newScriptedClient(t, problemStep(429, "rate_limited", "Retry-After", "1"), problemStep(422, "access_key_limit_reached"))
 
@@ -40,8 +38,6 @@ func TestGiveUp_AGatewayErrorAfterAThrottleSaysItGaveUp(t *testing.T) {
 	}
 }
 
-// The suffix follows the real retry decision for the last attempt, not the status class: a 500 is never retried, and a 502
-// on a request that cannot be repeated (a POST without an Idempotency-Key) is not either, so after a 429 they are answers.
 func TestGiveUp_TheSuffixFollowsTheRetryDecisionOfTheLastAttempt(t *testing.T) {
 	throttle := problemStep(429, "rate_limited", "Retry-After", "1")
 	cases := []struct {
@@ -85,7 +81,6 @@ func createVmKeyed(c *Client) error {
 	return err
 }
 
-// A 404 that is not a VirtScale problem answer came from somewhere else: a mistyped endpoint. The error says where to look.
 func TestAPIError_ANotFoundThatIsNotFromTheAPINamesTheEndpoint(t *testing.T) {
 	const hint = "check VIRTSCALE_ENDPOINT (or the provider's endpoint): the request did not reach the VirtScale API, " +
 		"whose address is https://api.virtscale.nl; unset it to use that"
@@ -107,14 +102,12 @@ func TestAPIError_ANotFoundThatIsNotFromTheAPINamesTheEndpoint(t *testing.T) {
 		})
 	}
 
-	// The API's unknown route is a problem with the generic detail "Not Found": the same mistake, the same hint.
 	c := failWith(t, 404, "not_found", "Not Found")
 	_, err := c.GetVm(context.Background(), "vm-1")
 	if want := "virtscale API 404 not_found: Not Found (request req-7); " + hint; err == nil || err.Error() != want {
 		t.Errorf("Error() = %v\nwant        %q", err, want)
 	}
 
-	// A proper not_found of the API keeps its own text, with no hint.
 	c = failWith(t, 404, "not_found", "no vm matching that identifier is visible to this organization")
 	_, err = c.GetVm(context.Background(), "vm-1")
 	if err == nil || strings.Contains(err.Error(), "VIRTSCALE_ENDPOINT") {
@@ -122,7 +115,6 @@ func TestAPIError_ANotFoundThatIsNotFromTheAPINamesTheEndpoint(t *testing.T) {
 	}
 }
 
-// A Terraform user does not import keys with the API: the error says to manage the key as a resource.
 func TestAPIError_SshKeyNotFoundPointsAtTheResource(t *testing.T) {
 	c := failWith(t, 422, "ssh_key_not_found", "ssh key 'laptop' not found: import it with POST /v1/orgs/x/compute/ssh-keys")
 

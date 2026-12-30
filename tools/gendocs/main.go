@@ -1,5 +1,3 @@
-// Command gendocs rewrites docs/ from the provider's schemas and the examples (see internal/docgen), and leaves the guides
-// in docs/guides that a person wrote alone.
 package main
 
 import (
@@ -16,7 +14,6 @@ func main() {
 		fmt.Fprintln(os.Stderr, "gendocs:", err)
 		os.Exit(1)
 	}
-	// Only what is generated is cleared: docs/guides also holds the guides a person writes.
 	for _, dir := range []string{"docs/resources", "docs/data-sources"} {
 		_ = os.RemoveAll(dir)
 	}

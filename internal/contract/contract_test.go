@@ -34,7 +34,6 @@ func wantProblem(t *testing.T, what string, problems []string, substr string) {
 	t.Errorf("%s: want a problem containing %q, got %q", what, substr, problems)
 }
 
-// The vendored document is the one SOURCE names: a hand edit, or a copy of another commit, shows here.
 func TestVendoredSpecMatchesSource(t *testing.T) {
 	data, err := os.ReadFile("customer-v1.json")
 	if err != nil {

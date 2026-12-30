@@ -18,9 +18,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// Acceptance tests of virtscale_instance_firewall against the fake (TF_ACC=1). The resource owns the whole rule set
-// of one instance: the API replaces it as one, and applies it asynchronously.
-
 const (
 	ruleSSH = `
   rule {
@@ -57,7 +54,7 @@ const (
     remote_cidr = "0.0.0.0/0"
   }
 `
-	firstVm = "00000000-0000-4001-8000-000000000001" // fakeUUID(1, 1): the first instance a test creates
+	firstVm = "00000000-0000-4001-8000-000000000001"
 )
 
 func firewallConfig(fake *fakeAPI, rules string) string {
@@ -98,7 +95,6 @@ func TestAccInstanceFirewallResource_Lifecycle(t *testing.T) {
 						if got := len(fake.FirewallRules(firstVm)); got != 3 {
 							return fmt.Errorf("the API holds %d rules, want 3", got)
 						}
-						// The create returned only once the API said applied: it read the state more than once.
 						if n := fake.CallCount("GET compute/instances/{vm_id}/firewall"); n < 2 {
 							return fmt.Errorf("the firewall was read %d times, want at least 2 (pending, then applied)", n)
 						}
@@ -109,11 +105,11 @@ func TestAccInstanceFirewallResource_Lifecycle(t *testing.T) {
 					},
 				),
 			},
-			{ // The order of the rules is not part of the configuration: a set.
+			{
 				Config:   firewallConfig(fake, rulePing+ruleSSH+ruleHTTPS),
 				PlanOnly: true,
 			},
-			{ // One rule more is an update in place, and the API now holds four.
+			{
 				Config: firewallConfig(fake, ruleSSH+ruleHTTPS+rulePing+ruleHTTP),
 				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction("virtscale_instance_firewall.test", plancheck.ResourceActionUpdate),
@@ -125,12 +121,12 @@ func TestAccInstanceFirewallResource_Lifecycle(t *testing.T) {
 					return nil
 				},
 			},
-			{ // Imported by the instance's id.
+			{
 				ResourceName:      "virtscale_instance_firewall.test",
 				ImportState:       true,
 				ImportStateVerify: true,
 			},
-			{ // Without the resource, the rules are cleared and the instance stays.
+			{
 				Config: testAccProviderBlock(fake) + testAccInstanceBlock("fw-vm"),
 				Check: func(*terraform.State) error {
 					if rules := fake.FirewallRules(firstVm); len(rules) != 0 {
@@ -172,7 +168,6 @@ func TestAccInstanceFirewallResource_TheAPIsRefusalIsShownWithItsCodeAndFields(t
 	})
 }
 
-// What can be known without asking the API is refused at plan time, with the API's own sentences.
 func TestAccInstanceFirewallResource_RulesThatCannotBeRightAreRefusedAtPlanTime(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	rule := func(protocol, ports, cidr string) string {
@@ -238,8 +233,6 @@ func TestAccInstanceFirewallResource_AKeyWithoutTheNetworkScopeIsToldSo(t *testi
 	})
 }
 
-// A 404 about the organization is not a 404 about the instance: the firewall stays in state, and the error is shown.
-// The instance is made outside Terraform, so that only the firewall resource reads it.
 func TestAccInstanceFirewallResource_WrongOrganizationKeepsTheResourceInState(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	vm := createVmVia(t, fake, "test-api-key", namedVmBody("seeded"))
@@ -260,7 +253,6 @@ func TestAccInstanceFirewallResource_WrongOrganizationKeepsTheResourceInState(t 
 
 func firewallPath(id string) string { return vmsPath(testOrgID) + "/" + id + "/firewall" }
 
-// Rules added or removed outside Terraform show up as a difference, and the next apply puts the configured set back.
 func TestAccInstanceFirewallResource_DriftIsDetectedAndRepaired(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := firewallConfig(fake, ruleSSH+ruleHTTPS)
@@ -269,7 +261,7 @@ func TestAccInstanceFirewallResource_DriftIsDetectedAndRepaired(t *testing.T) {
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		Steps: []resource.TestStep{
 			{Config: config},
-			{ // someone sets another rule set in the panel
+			{
 				PreConfig: func() {
 					status, _, body := fakeHTTP(t, fake, "test-api-key", http.MethodPut, firewallPath(firstVm),
 						`{"rules":[{"direction":"ingress","protocol":"icmp","remote_cidr":"0.0.0.0/0"}]}`)
@@ -294,8 +286,6 @@ func TestAccInstanceFirewallResource_DriftIsDetectedAndRepaired(t *testing.T) {
 	})
 }
 
-// When the API fails to apply a change, the rules it holds are not in force: the next plan differs from the
-// configuration, and the next apply sets them again.
 func TestAccInstanceFirewallResource_AFailedUpdateShowsInTheNextPlan(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	resource.Test(t, resource.TestCase{
@@ -323,7 +313,7 @@ func TestAccInstanceFirewallResource_AFailedUpdateShowsInTheNextPlan(t *testing.
 func TestAccInstanceFirewallResource_MoreRulesThanTheAPITakesAreRefusedAtPlanTime(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var rules strings.Builder
-	for port := 1000; port < 1051; port++ { // 51 rules
+	for port := 1000; port < 1051; port++ {
 		fmt.Fprintf(&rules, "  rule {\n    direction   = \"ingress\"\n    protocol    = \"tcp\"\n    port_min    = %d\n    port_max    = %d\n    remote_cidr = \"10.0.0.0/8\"\n  }\n", port, port)
 	}
 	resource.Test(t, resource.TestCase{
@@ -340,8 +330,6 @@ func TestAccInstanceFirewallResource_MoreRulesThanTheAPITakesAreRefusedAtPlanTim
 	}
 }
 
-// The description of a rule is 1 to 80 characters (COMPUTE_FIREWALL_DESCRIPTION_MAX_LENGTH); 80 is accepted, 81 is refused
-// before anything is sent.
 func TestAccInstanceFirewallResource_ADescriptionOfEightyCharactersIsTheLimit(t *testing.T) {
 	rule := func(description string) string {
 		return fmt.Sprintf("  rule {\n    direction   = \"ingress\"\n    protocol    = \"icmp\"\n    remote_cidr = \"0.0.0.0/0\"\n    description = %q\n  }\n", description)
@@ -381,8 +369,6 @@ func TestAccInstanceFirewallResource_ADescriptionOfEightyCharactersIsTheLimit(t 
 	})
 }
 
-// A value that is not known at plan time (an id of a resource still to be made) cannot be judged yet; it is judged when
-// it is known, and the rule is applied.
 func TestAccInstanceFirewallResource_AValueThatIsKnownOnlyAfterApplyIsJudgedLater(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	rule := "  rule {\n    direction   = \"ingress\"\n    protocol    = \"icmp\"\n    remote_cidr = \"0.0.0.0/0\"\n    description = \"vm ${virtscale_instance.test.id}\"\n  }\n"
@@ -397,8 +383,6 @@ func TestAccInstanceFirewallResource_AValueThatIsKnownOnlyAfterApplyIsJudgedLate
 	})
 }
 
-// The PUT is accepted, so the rules are in place whatever happens to the wait: the state keeps the resource, and the
-// destroy that follows clears them with a key of its own.
 func TestAccInstanceFirewallResource_AFailedWaitKeepsTheResourceInStateAndEveryWriteCarriesAKey(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.FailNext(1, matchRoute(http.MethodGet, "/firewall"), func(rc *reqCtx) {
@@ -408,11 +392,9 @@ func TestAccInstanceFirewallResource_AFailedWaitKeepsTheResourceInStateAndEveryW
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		CheckDestroy: func(*terraform.State) error {
-			if n := fake.FirewallPuts(); n != 2 { // the set, and the clear on destroy
+			if n := fake.FirewallPuts(); n != 2 {
 				return fmt.Errorf("%d PUTs reached the API, want 2: the failed create must be cleared on destroy", n)
 			}
-			// Every PUT request carries a key of its own, the clears the API refused with a 409 (the change was still being
-			// applied) as well as the one it took.
 			keys := fake.ProjectIdempotencyKeys()
 			if puts := fake.CallCount("PUT compute/instances/{vm_id}/firewall"); len(keys) != puts {
 				return fmt.Errorf("the %d PUT requests sent %d Idempotency-Keys, want one each", puts, len(keys))
@@ -433,7 +415,6 @@ func TestAccInstanceFirewallResource_AFailedWaitKeepsTheResourceInStateAndEveryW
 	})
 }
 
-// instance_id names the instance whose rules these are: another instance is another resource.
 func TestAccInstanceFirewallResource_AnotherInstanceReplacesTheResource(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := func(target string) string {
@@ -458,14 +439,13 @@ func TestAccInstanceFirewallResource_AnotherInstanceReplacesTheResource(t *testi
 	})
 }
 
-// The limits themselves are accepted: 50 rules (the most the API takes) and the last port, 65535.
 func TestAccInstanceFirewallResource_FiftyRulesAndTheLastPortAreAccepted(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var rules strings.Builder
-	for port := 1000; port < 1049; port++ { // 49 rules
+	for port := 1000; port < 1049; port++ {
 		fmt.Fprintf(&rules, "  rule {\n    direction   = \"ingress\"\n    protocol    = \"tcp\"\n    port_min    = %d\n    port_max    = %d\n    remote_cidr = \"10.0.0.0/8\"\n  }\n", port, port)
 	}
-	rules.WriteString("  rule {\n    direction   = \"ingress\"\n    protocol    = \"udp\"\n    port_min    = 65535\n    port_max    = 65535\n    remote_cidr = \"10.0.0.0/8\"\n  }\n") // the 50th
+	rules.WriteString("  rule {\n    direction   = \"ingress\"\n    protocol    = \"udp\"\n    port_min    = 65535\n    port_max    = 65535\n    remote_cidr = \"10.0.0.0/8\"\n  }\n")
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
@@ -485,7 +465,6 @@ func TestAccInstanceFirewallResource_FiftyRulesAndTheLastPortAreAccepted(t *test
 	})
 }
 
-// While a change is being applied the API already shows its rows: a plan in that window sees the same set, not a drift.
 func TestAccInstanceFirewallResource_ARuleSetThatIsStillBeingAppliedIsNotDrift(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := firewallConfig(fake, ruleSSH)
@@ -494,7 +473,7 @@ func TestAccInstanceFirewallResource_ARuleSetThatIsStillBeingAppliedIsNotDrift(t
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		Steps: []resource.TestStep{
 			{Config: config},
-			{ // the same rule set is put again from the panel and stays pending for the next reads
+			{
 				PreConfig: func() {
 					fake.SlowFirewallApply(firstVm, 50)
 					status, _, body := fakeHTTP(t, fake, "test-api-key", http.MethodPut, firewallPath(firstVm),
@@ -510,9 +489,6 @@ func TestAccInstanceFirewallResource_ARuleSetThatIsStillBeingAppliedIsNotDrift(t
 	})
 }
 
-// A change that never finishes (the worker gave up on a precondition and left the state pending; no operation runs any
-// more) ends the create at its deadline, and the destroy asks for the empty rule set at once instead of waiting for a
-// state that never leaves pending.
 func TestAccInstanceFirewallResource_AChangeStuckInPendingEndsAtTheDeadlineAndCanBeDestroyed(t *testing.T) {
 	shortTimeouts(t, 2*time.Second, 10*time.Second)
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
@@ -521,7 +497,7 @@ func TestAccInstanceFirewallResource_AChangeStuckInPendingEndsAtTheDeadlineAndCa
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		CheckDestroy: func(*terraform.State) error {
-			if n := fake.FirewallPuts(); n != 2 { // the set, and the clear on destroy
+			if n := fake.FirewallPuts(); n != 2 {
 				return fmt.Errorf("%d PUTs reached the API, want 2", n)
 			}
 			if rules := fake.FirewallRules(firstVm); len(rules) != 0 {
@@ -536,12 +512,10 @@ func TestAccInstanceFirewallResource_AChangeStuckInPendingEndsAtTheDeadlineAndCa
 	})
 }
 
-// A change that is still being applied when the destroy comes (the create's wait ran out) makes the clearing PUT a 409
-// operation_in_flight: the destroy asks again until the operation is through, then clears the rules.
 func TestAccInstanceFirewallResource_ADestroyWaitsOutAChangeThatIsStillBeingApplied(t *testing.T) {
 	shortTimeouts(t, time.Second, 30*time.Second)
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
-	fake.SlowFirewallApply(firstVm, 300) // far more reads than the create's second of polling (every 10 ms) can make
+	fake.SlowFirewallApply(firstVm, 300)
 	resource.Test(t, resource.TestCase{
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
@@ -564,7 +538,6 @@ func TestAccInstanceFirewallResource_ADestroyWaitsOutAChangeThatIsStillBeingAppl
 	})
 }
 
-// A destroy whose empty rule set ends in state error is an error with the API's text, and the resource stays in state.
 func TestAccInstanceFirewallResource_ADestroyThatEndsInErrorIsReported(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	resource.Test(t, resource.TestCase{
@@ -581,8 +554,6 @@ func TestAccInstanceFirewallResource_ADestroyThatEndsInErrorIsReported(t *testin
 	})
 }
 
-// A change that stays in flight past the destroy's deadline is an error that says so, and the clearing PUT is asked again
-// once per poll (not in a busy loop). Once the change is through, the destroy goes on.
 func TestAccInstanceFirewallResource_ADestroyGivesUpWhenAChangeStaysInFlight(t *testing.T) {
 	shortTimeouts(t, 5*time.Second, time.Second)
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
@@ -592,7 +563,7 @@ func TestAccInstanceFirewallResource_ADestroyGivesUpWhenAChangeStaysInFlight(t *
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		Steps: []resource.TestStep{
 			{Config: firewallConfig(fake, ruleSSH)},
-			{ // someone else's change is put and stays in flight
+			{
 				PreConfig: func() {
 					fake.SlowFirewallApply(firstVm, 1_000_000)
 					status, _, body := fakeHTTP(t, fake, "test-api-key", http.MethodPut, firewallPath(firstVm),
@@ -605,9 +576,8 @@ func TestAccInstanceFirewallResource_ADestroyGivesUpWhenAChangeStaysInFlight(t *
 				Config:      testAccProviderBlock(fake) + testAccInstanceBlock("fw-vm"),
 				ExpectError: wrapSafeInOrder("Unable to Clear Firewall", "still being applied", "409 operation_in_flight"),
 			},
-			{ // it is through now: the destroy goes on
+			{
 				PreConfig: func() {
-					// one second of asking at the poll interval of 10 ms is about 100 requests; a busy loop makes thousands
 					if n := fake.CallCount("PUT compute/instances/{vm_id}/firewall") - putsBefore; n > 300 {
 						t.Errorf("the destroy sent %d PUTs in its second, want about 100 (one per poll)", n)
 					}
@@ -625,8 +595,6 @@ func TestAccInstanceFirewallResource_ADestroyGivesUpWhenAChangeStaysInFlight(t *
 	})
 }
 
-// The wait for the empty set to be applied ends at the destroy's deadline too: the clearing PUT is taken, but the state
-// never leaves pending (the worker gave up again). The next destroy goes through.
 func TestAccInstanceFirewallResource_ADestroyWhoseClearNeverAppliesEndsAtTheDeadline(t *testing.T) {
 	shortTimeouts(t, 5*time.Second, time.Second)
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
@@ -636,11 +604,11 @@ func TestAccInstanceFirewallResource_ADestroyWhoseClearNeverAppliesEndsAtTheDead
 		Steps: []resource.TestStep{
 			{Config: firewallConfig(fake, ruleSSH)},
 			{
-				PreConfig:   func() { fake.StickFirewallPending(firstVm) }, // the clearing PUT is the next one taken
+				PreConfig:   func() { fake.StickFirewallPending(firstVm) },
 				Config:      testAccProviderBlock(fake) + testAccInstanceBlock("fw-vm"),
 				ExpectError: wrapSafeInOrder("Unable to Clear Firewall", "last seen: state pending"),
 			},
-			{ // the resource is still in state; this destroy is taken and applied
+			{
 				Config: testAccProviderBlock(fake) + testAccInstanceBlock("fw-vm"),
 				Check: func(*terraform.State) error {
 					if rules := fake.FirewallRules(firstVm); len(rules) != 0 {
@@ -653,8 +621,6 @@ func TestAccInstanceFirewallResource_ADestroyWhoseClearNeverAppliesEndsAtTheDead
 	})
 }
 
-// A 404 about the organization is not a 404 about the instance: Delete says so instead of calling the firewall gone. (The
-// refresh of a destroy would fail first in an acceptance test, so Delete is called on its own.)
 func TestInstanceFirewallResource_DeleteInTheWrongOrganizationIsAnError(t *testing.T) {
 	ctx := context.Background()
 	fake := newFakeAPI(t, "test-api-key", testOrgID)

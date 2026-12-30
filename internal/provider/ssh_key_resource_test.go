@@ -1,10 +1,5 @@
 package provider
 
-// Acceptance tests for virtscale_ssh_key (the TF7 plan, §4 and §5 TF7-7). They
-// share the TF_ACC harness of instance_resource_test.go and run against the
-// in-process fake of the customer API, whose keystore routes follow the plan's
-// §4 contract. Only run with TF_ACC=1 and tofu on PATH.
-
 import (
 	"context"
 	"fmt"
@@ -29,11 +24,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-// Public keys that OpenSSH (ssh-keygen 10.0p2) made for these tests, and the
-// fingerprints ssh-keygen -lf printed for them. The private halves were
-// throwaway and are gone, so nothing here can sign in anywhere. The ECDSA
-// P-256 key ends in one "=": the two low bits of its last base64 character are
-// spare, so that key can be written down in two texts.
 const (
 	testKeyEd25519            = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJy5P70jujhUnXA7S+eGNpaimjfDmOvUKyR0se2QLF4m"
 	testKeyEd25519Comment     = "tf7-ed25519@example.invalid"
@@ -62,9 +52,6 @@ const (
 
 const sshKeyAddr = "virtscale_ssh_key.k"
 
-// withSpareBitsFlipped returns key with the lowest bit of its last base64
-// character flipped. When that character carries spare bits (the blob does not
-// fill a whole number of base64 groups) the text differs and the key does not.
 func withSpareBitsFlipped(t *testing.T, key string) string {
 	t.Helper()
 	typ, blob, ok := strings.Cut(key, " ")
@@ -82,8 +69,6 @@ func withSpareBitsFlipped(t *testing.T, key string) string {
 	return typ + " " + string(b) + pad
 }
 
-// testAccSshKeyBlock is one virtscale_ssh_key; publicKeyExpr is an HCL
-// expression, such as a quoted string or file(...).
 func testAccSshKeyBlock(label, name, publicKeyExpr string) string {
 	return fmt.Sprintf(`
 resource "virtscale_ssh_key" %q {
@@ -93,13 +78,10 @@ resource "virtscale_ssh_key" %q {
 `, label, name, publicKeyExpr)
 }
 
-// testAccSshKeyConfig is the provider and the one key "k", whose public_key is
-// the given text.
 func testAccSshKeyConfig(fake *fakeAPI, name, publicKey string) string {
 	return testAccProviderBlock(fake) + testAccSshKeyBlock("k", name, fmt.Sprintf("%q", publicKey))
 }
 
-// sshKeyIDFromState captures the id of virtscale_ssh_key.k into *dst.
 func sshKeyIDFromState(dst *string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		rs, ok := s.RootModule().Resources[sshKeyAddr]
@@ -111,8 +93,6 @@ func sshKeyIDFromState(dst *string) resource.TestCheckFunc {
 	}
 }
 
-// testAccCheckSshKeyDestroy checks that no virtscale_ssh_key the test created
-// is still in the keystore: the API answers 404 with the ssh_key sentence.
 func testAccCheckSshKeyDestroy(t *testing.T, fake *fakeAPI) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		found := 0
@@ -135,8 +115,6 @@ func testAccCheckSshKeyDestroy(t *testing.T, fake *fakeAPI) resource.TestCheckFu
 	}
 }
 
-// sortedVariantNames orders the names of notFoundVariants, so a test runs them
-// in the same order every time.
 func sortedVariantNames(variants map[string]func(*reqCtx)) []string {
 	names := make([]string, 0, len(variants))
 	for name := range variants {
@@ -146,10 +124,6 @@ func sortedVariantNames(variants map[string]func(*reqCtx)) []string {
 	return names
 }
 
-// TestAccSshKeyResource_CreateAndTwoCycle: a key read from a file (the key, a
-// comment, a newline: what file("~/.ssh/id_ed25519.pub") returns) imports, gets
-// its id, fingerprint and type from the API, and a second plan is empty even
-// though the API stores the key without the comment.
 func TestAccSshKeyResource_CreateAndTwoCycle(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	text := testKeyEd25519 + " " + testKeyEd25519Comment + "\n"
@@ -174,7 +148,6 @@ func TestAccSshKeyResource_CreateAndTwoCycle(t *testing.T) {
 					resource.TestCheckResourceAttr(sshKeyAddr, "key_type", "ssh-ed25519"),
 					resource.TestCheckResourceAttr(sshKeyAddr, "fingerprint", testKeyEd25519Fingerprint),
 					resource.TestCheckResourceAttrSet(sshKeyAddr, "created_at"),
-					// The state keeps what the configuration says; the API holds the canonical form.
 					resource.TestCheckResourceAttr(sshKeyAddr, "public_key", text),
 					func(*terraform.State) error {
 						if k, ok := fake.SSHKey(id); !ok || k.PublicKey != testKeyEd25519 || k.Name != "laptop" {
@@ -197,11 +170,6 @@ func TestAccSshKeyResource_CreateAndTwoCycle(t *testing.T) {
 	}
 }
 
-// TestAccSshKeyResource_TheSameKeyInAnotherFormIsAnUpdateWithoutAnAPICall: a
-// change of the text that leaves the key alone (a comment, CRLF, whitespace,
-// spare bits in the last base64 character) is not a replacement and not an API
-// call: the plan is an in-place update that stores the configuration text. The
-// comparison is of the key type and the decoded bytes, not of the text.
 func TestAccSshKeyResource_TheSameKeyInAnotherFormIsAnUpdateWithoutAnAPICall(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var id string
@@ -214,10 +182,6 @@ func TestAccSshKeyResource_TheSameKeyInAnotherFormIsAnUpdateWithoutAnAPICall(t *
 			ConfigPlanChecks: resource.ConfigPlanChecks{
 				PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(sshKeyAddr, plancheck.ResourceActionUpdate),
-					// The attributes the API owns stay known through a text-only update
-					// (UseStateForUnknown): without it the plan would show them as "known
-					// after apply" and anything reading them, such as the example's
-					// fingerprint output, would show a change.
 					plancheck.ExpectKnownValue(sshKeyAddr, tfjsonpath.New("fingerprint"), knownvalue.StringExact(testKeyECDSA256Fingerprint)),
 					plancheck.ExpectKnownValue(sshKeyAddr, tfjsonpath.New("key_type"), knownvalue.StringExact("ecdsa-sha2-nistp256")),
 					plancheck.ExpectKnownValue(sshKeyAddr, tfjsonpath.New("id"), knownvalue.StringRegexp(regexp.MustCompile(`.+`))),
@@ -252,16 +216,12 @@ func TestAccSshKeyResource_TheSameKeyInAnotherFormIsAnUpdateWithoutAnAPICall(t *
 				Check:  sshKeyIDFromState(&id),
 			},
 			toForm(testKeyECDSA256 + " tf7-ecdsa@example.invalid"),
-			// Whitespace, tabs between the fields and CRLF at once; each form has its own
-			// case in TestPublicKeysEquivalent.
 			toForm("  \t" + strings.Replace(testKeyECDSA256, " ", "\t", 1) + " a comment with several words\r\n\r\n"),
 			toForm(withSpareBitsFlipped(t, testKeyECDSA256)),
 		},
 	})
 }
 
-// TestAccSshKeyResource_ADifferentKeyOrNameIsAReplacement: another key, or
-// another name, is a different resource: destroy, then create.
 func TestAccSshKeyResource_ADifferentKeyOrNameIsAReplacement(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var first, second, third string
@@ -291,7 +251,6 @@ func TestAccSshKeyResource_ADifferentKeyOrNameIsAReplacement(t *testing.T) {
 				),
 			},
 			{
-				// Another key under the same name.
 				Config: testAccSshKeyConfig(fake, "laptop", testKeyOther),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(sshKeyAddr, plancheck.ResourceActionDestroyBeforeCreate)},
@@ -303,7 +262,6 @@ func TestAccSshKeyResource_ADifferentKeyOrNameIsAReplacement(t *testing.T) {
 				),
 			},
 			{
-				// The same key under another name.
 				Config: testAccSshKeyConfig(fake, "desktop", testKeyOther),
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(sshKeyAddr, plancheck.ResourceActionDestroyBeforeCreate)},
@@ -320,8 +278,6 @@ func TestAccSshKeyResource_ADifferentKeyOrNameIsAReplacement(t *testing.T) {
 	}
 }
 
-// TestAccSshKeyResource_ImportByID: a key imports by its id, and everything
-// reads back as it was created.
 func TestAccSshKeyResource_ImportByID(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -341,9 +297,6 @@ func TestAccSshKeyResource_ImportByID(t *testing.T) {
 	})
 }
 
-// TestAccSshKeyResource_ImportOfAnUnknownIDFails: importing an id that is not
-// in the keystore is refused as a missing object (Read sees the ssh_key 404 and
-// drops it), not as a failure of the API.
 func TestAccSshKeyResource_ImportOfAnUnknownIDFails(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -363,11 +316,6 @@ func TestAccSshKeyResource_ImportOfAnUnknownIDFails(t *testing.T) {
 	})
 }
 
-// TestAccSshKeyResource_ImportThenACommentedKeyIsAnUpdateWithoutAnAPICall: after
-// tofu import the state holds the API's canonical text, and the configuration
-// holds file("~/.ssh/id_ed25519.pub") with its comment. The two differ as text
-// and not as keys, so the plan is an in-place update that calls nothing and
-// stores the configuration text. It must never be a replacement of the same key.
 func TestAccSshKeyResource_ImportThenACommentedKeyIsAnUpdateWithoutAnAPICall(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	commented := testKeyEd25519 + " " + testKeyEd25519Comment + "\n"
@@ -381,9 +329,6 @@ func TestAccSshKeyResource_ImportThenACommentedKeyIsAnUpdateWithoutAnAPICall(t *
 		CheckDestroy:             testAccCheckSshKeyDestroy(t, fake),
 		Steps: []resource.TestStep{
 			{
-				// The key exists already, made out of band; the state does not know it
-				// (the plan wants to create it). This step also fixes the configuration
-				// the import below runs against.
 				PreConfig: func() {
 					id = importKeyVia(t, fake, "laptop", commented)["id"].(string)
 				},
@@ -434,9 +379,6 @@ func TestAccSshKeyResource_ImportThenACommentedKeyIsAnUpdateWithoutAnAPICall(t *
 	})
 }
 
-// TestAccSshKeyResource_VanishedOutOfBand: a key deleted out of band is dropped
-// from the state by Read (the API's 404 says it is the ssh_key that is gone),
-// so the next plan creates it again.
 func TestAccSshKeyResource_VanishedOutOfBand(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var first, second string
@@ -475,11 +417,6 @@ func TestAccSshKeyResource_VanishedOutOfBand(t *testing.T) {
 	})
 }
 
-// TestAccSshKeyResource_ReadErrorsThatAreNotTheKeyBeingGoneKeepTheResource: a
-// 404 means "this key is gone" only when it carries the ssh_key sentence of the
-// API's not_found helper. A mistyped endpoint, a proxy's page and the sentence
-// for something else are errors, and the key stays in the state: reading them
-// as "gone" would empty the state, and the next apply would import it again.
 func TestAccSshKeyResource_ReadErrorsThatAreNotTheKeyBeingGoneKeepTheResource(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := testAccSshKeyConfig(fake, "laptop", testKeyEd25519)
@@ -499,7 +436,6 @@ func TestAccSshKeyResource_ReadErrorsThatAreNotTheKeyBeingGoneKeepTheResource(t 
 		})
 	}
 	steps = append(steps, resource.TestStep{
-		// Faults gone, the key is still tracked: the plan is empty.
 		PreConfig: fake.ClearFaults,
 		Config:    config,
 		PlanOnly:  true,
@@ -513,9 +449,6 @@ func TestAccSshKeyResource_ReadErrorsThatAreNotTheKeyBeingGoneKeepTheResource(t 
 	})
 }
 
-// TestAccSshKeyResource_DestroyTreatsOnlyTheKeyBeingGoneAsDone: the ssh_key 404
-// on the DELETE is success (the key is gone, which is what destroy wanted); the
-// same status from a mistyped endpoint is an error, and the key stays tracked.
 func TestAccSshKeyResource_DestroyTreatsOnlyTheKeyBeingGoneAsDone(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	var id string
@@ -536,8 +469,6 @@ func TestAccSshKeyResource_DestroyTreatsOnlyTheKeyBeingGoneAsDone(t *testing.T) 
 				ExpectError: wrapSafe("Unable to Delete SSH Key"),
 			},
 			{
-				// The key is still there; the DELETE is processed and its answer is
-				// the 404 about the key itself, as when something else deleted it first.
 				PreConfig: func() {
 					fake.ClearFaults()
 					if _, ok := fake.SSHKey(id); !ok {
@@ -554,9 +485,6 @@ func TestAccSshKeyResource_DestroyTreatsOnlyTheKeyBeingGoneAsDone(t *testing.T) 
 	}
 }
 
-// TestAccSshKeyResource_TheAPIsRefusalsAreShown: whatever the API refuses
-// reaches the user with its code and its own words, so a bad key still gets to
-// the API and its 422 explains it. Nothing is stored.
 func TestAccSshKeyResource_TheAPIsRefusalsAreShown(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -592,8 +520,6 @@ func TestAccSshKeyResource_TheAPIsRefusalsAreShown(t *testing.T) {
 	}
 }
 
-// TestAccSshKeyResource_QuotaExceeded: the organization's key quota is enforced
-// by the API, and its refusal reaches the user.
 func TestAccSshKeyResource_QuotaExceeded(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetSSHKeyQuota(1)
@@ -612,9 +538,6 @@ func TestAccSshKeyResource_QuotaExceeded(t *testing.T) {
 	})
 }
 
-// TestAccSshKeyResource_NotSwitchedOnIsShownAndNotRetried: while the keystore is
-// off the API answers 503 not_ready, which says SSH keys are not switched on for
-// this API yet. It is no hiccup: the request is sent once.
 func TestAccSshKeyResource_NotSwitchedOnIsShownAndNotRetried(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.SetSSHKeysOn(false)
@@ -634,9 +557,6 @@ func TestAccSshKeyResource_NotSwitchedOnIsShownAndNotRetried(t *testing.T) {
 	}
 }
 
-// TestAccSshKeyResource_ScopesAreNamed: the four compute.ssh_key.* permissions
-// come with compute:write (and the reads with compute:read), so a read-only key
-// can plan but not import, and is told which scope to add.
 func TestAccSshKeyResource_ScopesAreNamed(t *testing.T) {
 	fake := newFakeAPI(t, "write-key", testOrgID)
 	fake.AddKey("compute-read", "compute:read")
@@ -658,12 +578,10 @@ func TestAccSshKeyResource_ScopesAreNamed(t *testing.T) {
 				Config: testAccProviderBlockWith(fake, "write-key", fake.org) + testAccSshKeyBlock("k", "laptop", fmt.Sprintf("%q", testKeyEd25519)),
 			},
 			{
-				// Planning only reads, which compute:read allows.
 				Config:   testAccProviderBlockWith(fake, "compute-read", fake.org) + testAccSshKeyBlock("k", "laptop", fmt.Sprintf("%q", testKeyEd25519)),
 				PlanOnly: true,
 			},
 			{
-				// Back to the key that can destroy what step 3 made.
 				Config:   testAccProviderBlockWith(fake, "write-key", fake.org) + testAccSshKeyBlock("k", "laptop", fmt.Sprintf("%q", testKeyEd25519)),
 				PlanOnly: true,
 			},
@@ -671,9 +589,6 @@ func TestAccSshKeyResource_ScopesAreNamed(t *testing.T) {
 	})
 }
 
-// TestAccSshKeyResource_SurvivesALostAnswer: the import is processed but its
-// answer is lost; the retry carries the same Idempotency-Key and gets the stored
-// 201, so one key exists and the apply succeeds.
 func TestAccSshKeyResource_SurvivesALostAnswer(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -702,10 +617,6 @@ func TestAccSshKeyResource_SurvivesALostAnswer(t *testing.T) {
 	})
 }
 
-// TestAccSshKeyResource_TheInFlightDuplicateIsWaitedFor: the retry of a lost
-// answer can meet 409 idempotency_in_progress, because the first request is
-// still inside its transaction. It waits and gets the stored answer; no second
-// key is imported and the apply succeeds (V4 L3, I4).
 func TestAccSshKeyResource_TheInFlightDuplicateIsWaitedFor(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 
@@ -735,10 +646,6 @@ func TestAccSshKeyResource_TheInFlightDuplicateIsWaitedFor(t *testing.T) {
 	})
 }
 
-// TestAccSshKeyResource_GivingUpSaysHowToRecover: when every attempt of the
-// import is lost, the key may exist anyway. The error says so and says what to
-// do (name_taken on the next apply, then tofu import), and that recovery works:
-// the next apply is name_taken, and importing the key leaves nothing to change.
 func TestAccSshKeyResource_GivingUpSaysHowToRecover(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := testAccSshKeyConfig(fake, "laptop", testKeyEd25519)
@@ -777,14 +684,12 @@ func TestAccSshKeyResource_GivingUpSaysHowToRecover(t *testing.T) {
 	})
 }
 
-// --- the public key, and when two texts are one key (D2) -----------------------------
-
 func TestParsePublicKey(t *testing.T) {
 	blobOf := func(key string) string { return strings.Fields(key)[1] }
 
 	for _, tc := range []struct {
 		name, text, keyType string
-		blobText            string // the base64 whose bytes are expected; "" when the text must not parse
+		blobText            string
 	}{
 		{"the canonical form", testKeyEd25519, "ssh-ed25519", blobOf(testKeyEd25519)},
 		{"a comment", testKeyEd25519 + " " + testKeyEd25519Comment, "ssh-ed25519", blobOf(testKeyEd25519)},
@@ -825,10 +730,6 @@ func TestParsePublicKey(t *testing.T) {
 	}
 }
 
-// Two texts are one key when the type and the decoded blob are the same; the
-// comment, whitespace, CRLF and spare base64 bits are not part of the key. When
-// either side does not parse, only identical text is equal, so a bad key still
-// reaches the API and its 422 is shown.
 func TestPublicKeysEquivalent(t *testing.T) {
 	spare := withSpareBitsFlipped(t, testKeyECDSA256)
 	blob := strings.Fields(testKeyEd25519)[1]
@@ -870,9 +771,6 @@ func TestPublicKeysEquivalent(t *testing.T) {
 	}
 }
 
-// The framework asks the value, not our function: the custom type is what makes
-// a Read that returns the canonical text keep the configuration's, and an apply
-// that stores the canonical text match the plan.
 func TestPublicKeyValue_StringSemanticEquals(t *testing.T) {
 	ctx := context.Background()
 	commented := NewPublicKeyValue(testKeyEd25519 + " " + testKeyEd25519Comment + "\n")
@@ -927,8 +825,6 @@ func TestPublicKeyType_IsAStringTypeWithItsOwnValue(t *testing.T) {
 	}
 }
 
-// The plan modifier is asked only when the text differs; it says whether the key
-// does too. A value that is not known yet may be another key.
 func TestReplaceWhenTheKeyChanges(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

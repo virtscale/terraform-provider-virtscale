@@ -1,5 +1,3 @@
-// Command terraform-provider-virtscale is the virtscale Terraform/OpenTofu
-// provider binary.
 package main
 
 //go:generate go run ./tools/gendocs
@@ -14,7 +12,6 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/provider"
 )
 
-// version is set at build/release time via -ldflags; "dev" locally.
 var version = "dev"
 
 func main() {

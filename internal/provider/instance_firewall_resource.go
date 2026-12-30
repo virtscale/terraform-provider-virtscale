@@ -30,20 +30,14 @@ var (
 var errFirewallApplyFailed = errors.New("firewall entered error state")
 
 const (
-	// maxFirewallRules is how many rules the API takes for one instance (422 too_many_rules beyond it).
-	maxFirewallRules = 50
-	// maxRuleDescription is the longest description of a rule (COMPUTE_FIREWALL_DESCRIPTION_MAX_LENGTH).
+	maxFirewallRules   = 50
 	maxRuleDescription = 80
 )
 
-// InstanceFirewallResource implements virtscale_instance_firewall: the whole rule set of one instance. The API
-// replaces the set as one, so the resource owns all of it: rules added elsewhere show as a difference and are removed
-// by the next apply.
 type InstanceFirewallResource struct {
 	clientResource
 }
 
-// NewInstanceFirewallResource is the resource.Resource factory registered by the provider.
 func NewInstanceFirewallResource() resource.Resource {
 	return &InstanceFirewallResource{}
 }
@@ -69,12 +63,10 @@ var firewallRuleType = types.ObjectType{AttrTypes: map[string]attr.Type{
 	"port_max": types.Int64Type, "remote_cidr": types.StringType, "description": types.StringType,
 }}
 
-// Metadata sets the resource's type name to <provider type name>_instance_firewall.
 func (r *InstanceFirewallResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_instance_firewall"
 }
 
-// Schema declares the virtscale_instance_firewall attributes: the instance, and the rules as a set of blocks.
 func (r *InstanceFirewallResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "The firewall rules of one instance. The resource owns the whole rule set: the API replaces it as one " +
@@ -114,8 +106,6 @@ func (r *InstanceFirewallResource) Schema(_ context.Context, _ resource.SchemaRe
 	}
 }
 
-// ValidateConfig refuses at plan time what the API would refuse (422 invalid_rule), in its words. A rule that holds an
-// unknown value cannot be judged yet.
 func (r *InstanceFirewallResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var rules types.Set
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("rule"), &rules)...)
@@ -127,7 +117,7 @@ func (r *InstanceFirewallResource) ValidateConfig(ctx context.Context, req resou
 	}
 	var models []firewallRuleModel
 	if diags := rules.ElementsAs(ctx, &models, false); diags.HasError() {
-		return // an unknown element: judged when it is known
+		return
 	}
 	for _, m := range models {
 		if sentence := firewallRuleRefusal(m); sentence != "" {
@@ -137,7 +127,6 @@ func (r *InstanceFirewallResource) ValidateConfig(ctx context.Context, req resou
 	}
 }
 
-// firewallRuleRefusal is the sentence the API would refuse the rule with (domain/compute/edge.py _validate_rule), or "".
 func firewallRuleRefusal(m firewallRuleModel) string {
 	if m.Direction.IsUnknown() || m.Protocol.IsUnknown() || m.RemoteCIDR.IsUnknown() || m.PortMin.IsUnknown() || m.PortMax.IsUnknown() || m.Description.IsUnknown() {
 		return ""
@@ -183,7 +172,6 @@ func firewallRuleRefusal(m firewallRuleModel) string {
 	return ""
 }
 
-// rulesToAPI turns the planned rule set into the PUT's body.
 func rulesToAPI(ctx context.Context, set types.Set) ([]client.FirewallRuleIn, diag.Diagnostics) {
 	var models []firewallRuleModel
 	var diags diag.Diagnostics
@@ -209,7 +197,6 @@ func rulesToAPI(ctx context.Context, set types.Set) ([]client.FirewallRuleIn, di
 	return out, diags
 }
 
-// rulesFromAPI turns the confirmed rules into the state's set. The API's empty description is the block's absent one.
 func rulesFromAPI(ctx context.Context, rules []client.FirewallRule) (types.Set, diag.Diagnostics) {
 	models := make([]firewallRuleModel, 0, len(rules))
 	for _, r := range rules {
@@ -232,9 +219,6 @@ func rulesFromAPI(ctx context.Context, rules []client.FirewallRule) (types.Set, 
 	return types.SetValueFrom(ctx, firewallRuleType, models)
 }
 
-// apply replaces the instance's rule set and waits until the API says applied, then takes the confirmed rules into
-// model. A set that ends in state error fails with the API's text; the model keeps the planned rules then, and the
-// state is saved so that the next apply can try again.
 func (r *InstanceFirewallResource) apply(ctx context.Context, model *instanceFirewallModel, rules []client.FirewallRuleIn, state *tfsdkState) {
 	key, err := newIdempotencyKey()
 	if err != nil {
@@ -284,13 +268,11 @@ func (r *InstanceFirewallResource) apply(ctx context.Context, model *instanceFir
 	state.save()
 }
 
-// tfsdkState lets apply save the state of a create or an update response the same way.
 type tfsdkState struct {
 	diags diag.Diagnostics
 	save  func()
 }
 
-// Create sets the rules and waits until they are applied.
 func (r *InstanceFirewallResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan instanceFirewallModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -305,7 +287,6 @@ func (r *InstanceFirewallResource) Create(ctx context.Context, req resource.Crea
 	resp.Diagnostics.Append(st.diags...)
 }
 
-// Update replaces the rule set with the planned one.
 func (r *InstanceFirewallResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan instanceFirewallModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -320,8 +301,6 @@ func (r *InstanceFirewallResource) Update(ctx context.Context, req resource.Upda
 	resp.Diagnostics.Append(st.diags...)
 }
 
-// Read refreshes the rules from the API (see below for a set that failed). Only the instance 404 of the API's shared not_found helper removes the
-// resource from state; any other 404 is an error.
 func (r *InstanceFirewallResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state instanceFirewallModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -337,8 +316,6 @@ func (r *InstanceFirewallResource) Read(ctx context.Context, req resource.ReadRe
 		resp.Diagnostics.AddError("Unable to Read Firewall", apiErrorDetail(err))
 		return
 	}
-	// The API shows the rules last asked for with the state of applying them. When that is error they are not in force,
-	// so none are confirmed: the next plan then differs from the configuration and the next apply sets them again.
 	rules := f.Rules
 	if f.State == "error" {
 		rules = nil
@@ -349,10 +326,6 @@ func (r *InstanceFirewallResource) Read(ctx context.Context, req resource.ReadRe
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Delete clears the instance's rules. An instance that is gone has no rules to clear. A change that is still being
-// applied makes the PUT a 409 operation_in_flight: Delete asks again until the operation is through. A change that is
-// stuck in pending because the worker gave up has no operation any more, so the PUT is taken at once; waiting for it to
-// leave pending first would never end.
 func (r *InstanceFirewallResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state instanceFirewallModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -362,9 +335,9 @@ func (r *InstanceFirewallResource) Delete(ctx context.Context, req resource.Dele
 	id := state.InstanceID.ValueString()
 	waitCtx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
-	var inFlight error // the last 409 operation_in_flight
+	var inFlight error
 	for {
-		key, err := newIdempotencyKey() // a refused attempt changed nothing, so every attempt has a key of its own
+		key, err := newIdempotencyKey()
 		if err != nil {
 			resp.Diagnostics.AddError("Unable to Generate Idempotency Key", err.Error())
 			return
@@ -381,7 +354,7 @@ func (r *InstanceFirewallResource) Delete(ctx context.Context, req resource.Dele
 		} else if inFlight == nil || waitCtx.Err() == nil {
 			resp.Diagnostics.AddError("Unable to Clear Firewall", apiErrorDetail(err))
 			return
-		} // else the deadline cut the request short after an earlier 409: that 409 is what is reported below
+		}
 		select {
 		case <-waitCtx.Done():
 			resp.Diagnostics.AddError("Unable to Clear Firewall",
@@ -407,7 +380,6 @@ func (r *InstanceFirewallResource) Delete(ctx context.Context, req resource.Dele
 	}
 }
 
-// ImportState imports by the instance's id: the firewall is addressed through the instance.
 func (r *InstanceFirewallResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("instance_id"), req.ID)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), req.ID)...)

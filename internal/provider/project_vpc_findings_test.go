@@ -11,10 +11,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// Tests for the claims of the project and VPC resources that the first verifier found untested (!10): what a PATCH
-// carries, the Idempotency-Key of every write, plan-time validation, import ids, replacement, a delete that is refused,
-// that ends in error or that meets a 409, and the state a failed wait leaves behind.
-
 func projectWith(fake *fakeAPI, extra string) string {
 	return testAccProviderBlockWith(fake, "writer", testOrgID) + "\nresource \"virtscale_project\" \"test\" {\n  name = \"web\"\n" + extra + "}\n"
 }
@@ -26,14 +22,14 @@ func TestAccProjectResource_OnlyWhatChangedIsSentAndEveryWriteCarriesAKey(t *tes
 		PreCheck:                 func() { testAccPreCheck(t) },
 		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories(),
 		CheckDestroy: func(*terraform.State) error {
-			if n := len(fake.ProjectIdempotencyKeys()); n != 5 { // create, three PATCHes, delete
+			if n := len(fake.ProjectIdempotencyKeys()); n != 5 {
 				return fmt.Errorf("the writes sent %d Idempotency-Keys, want 5", n)
 			}
 			return nil
 		},
 		Steps: []resource.TestStep{
 			{Config: projectWith(fake, "  description = \"one\"\n  labels      = { team = \"a\", env = \"x\" }\n")},
-			{ // a description alone
+			{
 				Config: projectWith(fake, "  description = \"two\"\n  labels      = { team = \"a\", env = \"x\" }\n"),
 				Check: func(*terraform.State) error {
 					patches := fake.ProjectPatches()
@@ -43,7 +39,7 @@ func TestAccProjectResource_OnlyWhatChangedIsSentAndEveryWriteCarriesAKey(t *tes
 					return nil
 				},
 			},
-			{ // an empty label set clears the labels
+			{
 				Config: projectWith(fake, "  description = \"two\"\n  labels      = {}\n"),
 				Check: func(*terraform.State) error {
 					patches := fake.ProjectPatches()
@@ -56,7 +52,7 @@ func TestAccProjectResource_OnlyWhatChangedIsSentAndEveryWriteCarriesAKey(t *tes
 					plancheck.ExpectResourceAction("virtscale_project.test", plancheck.ResourceActionUpdate),
 				}},
 			},
-			{ // the name alone, and labels set again
+			{
 				Config: strings.Replace(projectWith(fake, "  description = \"two\"\n  labels      = { a = \"b\" }\n"), `"web"`, `"web-renamed"`, 1),
 				Check: func(*terraform.State) error {
 					patches := fake.ProjectPatches()
@@ -150,10 +146,9 @@ func TestAccVpcResource_ABadImportIdIsRefused(t *testing.T) {
 	})
 }
 
-// Every attribute of a VPC is fixed at creation: a new name, region, description or project is a new VPC.
 func TestAccVpcResource_AChangeOfNameRegionProjectOrDescriptionReplacesTheVpc(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
-	fake.AddKey("writer", "write") // creating the second project needs the write scope
+	fake.AddKey("writer", "write")
 	config := func(project, name, region, description string) string {
 		return testAccProviderBlockWith(fake, "writer", testOrgID) + fmt.Sprintf(`
 resource "virtscale_project" "other" {
@@ -191,8 +186,6 @@ resource "virtscale_vpc" "test" {
 	})
 }
 
-// The VPC exists as soon as the create is accepted, so a wait that fails for any reason must leave it in the state:
-// otherwise it is built and billed and nothing destroys it.
 func TestAccVpcResource_AFailedWaitKeepsTheVpcInState(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.FailNext(1, matchRoute(http.MethodGet, "/vpcs/"), func(rc *reqCtx) {
@@ -209,8 +202,6 @@ func TestAccVpcResource_AFailedWaitKeepsTheVpcInState(t *testing.T) {
 	})
 }
 
-// A 409 operation_in_flight on a delete means "already deleting" only when the VPC reads deleting; it is also the answer
-// while another operation runs, and then it is shown.
 func TestAccVpcResource_AnOperationInFlightOnDelete(t *testing.T) {
 	t.Run("a delete another client started is waited for", func(t *testing.T) {
 		fake := newFakeAPI(t, "test-api-key", testOrgID)
@@ -222,7 +213,7 @@ func TestAccVpcResource_AnOperationInFlightOnDelete(t *testing.T) {
 				{Config: config},
 				{
 					PreConfig: func() { fake.StartVpcDelete(fakeUUID(6, 1)) },
-					Config:    testAccProviderBlock(fake), // the VPC is no longer wanted
+					Config:    testAccProviderBlock(fake),
 				},
 			},
 			CheckDestroy: checkVpcsGone(fake),
@@ -246,8 +237,6 @@ func TestAccVpcResource_AnOperationInFlightOnDelete(t *testing.T) {
 	})
 }
 
-// A delete the platform could not carry out ends in status error: destroy says so with the platform's reason at once,
-// instead of waiting out the timeout.
 func TestAccVpcResource_ADeleteThatEndsInErrorFailsAtOnce(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	config := vpcConfig(fake, "net-n", "")

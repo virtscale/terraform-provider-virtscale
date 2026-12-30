@@ -21,11 +21,6 @@ func keyedCreate(c *Client) error {
 	return err
 }
 
-// A keyed request whose first attempt is still being processed answers
-// 409 idempotency_in_progress. The same key replays the first result once the
-// API has stored it, so a keyed request waits and repeats; without that, a
-// retried create could fail while its VM is being built, outside the state
-// (V4 L3). No other request repeats a 409.
 func TestRetry_IdempotencyInProgressIsRetriedOnlyForAKeyedRequest(t *testing.T) {
 	for _, o := range testOps() {
 		t.Run(o.name, func(t *testing.T) {
@@ -46,10 +41,6 @@ func TestRetry_IdempotencyInProgressIsRetriedOnlyForAKeyedRequest(t *testing.T) 
 	}
 }
 
-// Any other conflict is a decision about the request, keyed or not. That
-// includes idempotency_key_reused, the one other conflict the idempotency layer
-// itself makes: the same key with a different body is a client bug, and waiting
-// cannot fix it (V5 L1).
 func TestRetry_OtherConflictsOnAKeyedCreateAreNotRetried(t *testing.T) {
 	for _, code := range []string{"name_taken", "operation_in_flight", "compute_not_enabled", "idempotency_key_reused"} {
 		t.Run(code, func(t *testing.T) {
@@ -63,8 +54,6 @@ func TestRetry_OtherConflictsOnAKeyedCreateAreNotRetried(t *testing.T) {
 	}
 }
 
-// A claim that never clears (its first request died holding the key) is
-// returned after the usual five attempts, with the API's own error.
 func TestRetry_IdempotencyInProgressThatNeverClearsGivesUpAfterFiveAttempts(t *testing.T) {
 	c, sc, waits := newScriptedClient(t, problemStep(409, "idempotency_in_progress"))
 
@@ -77,19 +66,16 @@ func TestRetry_IdempotencyInProgressThatNeverClearsGivesUpAfterFiveAttempts(t *t
 	}
 }
 
-// A certificate that does not verify cannot be fixed by trying again: the
-// first transport error comes back with no wait and no second attempt (V4 L2).
 func TestRetry_ACertificateErrorIsNotRetried(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
 		w.WriteHeader(http.StatusOK)
 	}))
-	srv.Config.ErrorLog = stdlog.New(io.Discard, "", 0) // the refused handshakes are expected
+	srv.Config.ErrorLog = stdlog.New(io.Discard, "", 0)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
-	// The default HTTP client does not trust the test server's certificate.
 	c, err := New(srv.URL, "test-key", "org-1")
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
@@ -113,7 +99,6 @@ func TestRetry_ACertificateErrorIsNotRetried(t *testing.T) {
 	}
 }
 
-// An endpoint that is not an http(s) URL is a configuration error: no retry.
 func TestRetry_AnEndpointWithAnUnsupportedSchemeIsNotRetried(t *testing.T) {
 	c, err := New("ftp://example.invalid", "test-key", "org-1")
 	if err != nil {

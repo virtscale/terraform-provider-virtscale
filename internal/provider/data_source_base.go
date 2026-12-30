@@ -9,12 +9,10 @@ import (
 	"gitlab.virtscale.nl/virtscale/virtscale-platform/terraform-provider-virtscale/internal/client"
 )
 
-// clientDataSource is what every data source shares: the *client.Client the provider built.
 type clientDataSource struct {
 	client *client.Client
 }
 
-// Configure receives the shared *client.Client the provider built.
 func (d *clientDataSource) Configure(_ context.Context, req datasource.ConfigureRequest, resp *datasource.ConfigureResponse) {
 	if req.ProviderData == nil {
 		return

@@ -14,7 +14,6 @@ An S3 access key for the organization's storage. The secret is returned exactly 
 ```terraform
 resource "virtscale_s3_access_key" "app" {}
 
-# The secret is in the state, marked sensitive: keep the state in an encrypted backend.
 output "s3_access_key_id" {
   value = virtscale_s3_access_key.app.access_key_id
 }

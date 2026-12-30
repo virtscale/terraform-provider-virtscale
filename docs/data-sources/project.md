@@ -12,7 +12,6 @@ A project of the organization, by name; without a name, the organization's defau
 ## Example Usage
 
 ```terraform
-# Without a name: the organization's default project.
 data "virtscale_project" "default" {}
 
 data "virtscale_project" "web" {

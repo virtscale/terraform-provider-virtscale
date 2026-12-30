@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// A keyed create that gives up after a lost answer says what to do for that resource: a bucket is found by its name
-// (the API's code is bucket_already_exists), and an access key has no name and no recoverable secret, so it is revoked.
 func TestGiveUp_TheHintOfAKeyedCreateIsTheResourcesOwn(t *testing.T) {
 	c := failWith(t, 502, "bad_gateway", "the upstream is down")
 	c.retry.sleep = func(context.Context, time.Duration) error { return nil }
@@ -26,16 +24,12 @@ func TestGiveUp_TheHintOfAKeyedCreateIsTheResourcesOwn(t *testing.T) {
 		t.Errorf("access key: Error() = %q, want the revoke hint", text)
 	}
 
-	// and the generic one stays for a create that has no hint of its own
 	_, _, err = c.CreateVm(context.Background(), VmCreateRequest{Name: "web"}, "key-1")
 	if text := asAPIError(t, err).Error(); !strings.Contains(text, "name_taken") {
 		t.Errorf("instance: Error() = %q, want the generic create hint", text)
 	}
 }
 
-// A 2xx answer to a keyed create that cannot be decoded still means the API made the resource, and for an access key
-// the secret was in that answer: the error says it may exist, and how to find and revoke it. A read that cannot be
-// decoded made nothing, so it says nothing of the kind.
 func TestDoJSON_ACreateAnswerThatCannotBeReadSaysTheResourceMayExist(t *testing.T) {
 	cases := map[string]struct {
 		status int
@@ -57,7 +51,7 @@ func TestDoJSON_ACreateAnswerThatCannotBeReadSaysTheResourceMayExist(t *testing.
 		t.Run(name, func(t *testing.T) {
 			c, _ := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(`{"access_key": {"id": "k1"`)) // cut short
+				_, _ = w.Write([]byte(`{"access_key": {"id": "k1"`))
 			})
 			err := tc.create(c)
 			if err == nil || !strings.Contains(err.Error(), "decode response body") {

@@ -31,13 +31,10 @@ var (
 
 var errVpcBuildFailed = errors.New("vpc entered error status")
 
-// VpcResource implements virtscale_vpc: a private address space in one project and one region. A VPC has no PATCH:
-// everything about it is fixed when it is created, so every change replaces it.
 type VpcResource struct {
 	clientResource
 }
 
-// NewVpcResource is the resource.Resource factory registered by the provider.
 func NewVpcResource() resource.Resource {
 	return &VpcResource{}
 }
@@ -57,12 +54,10 @@ type vpcResourceModel struct {
 	CreatedAt      types.String `tfsdk:"created_at"`
 }
 
-// Metadata sets the resource's type name to <provider type name>_vpc.
 func (r *VpcResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
 	resp.TypeName = req.ProviderTypeName + "_vpc"
 }
 
-// Schema declares the virtscale_vpc attributes.
 func (r *VpcResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	replace := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	resp.Schema = schema.Schema{
@@ -130,7 +125,6 @@ func (r *VpcResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *
 	}
 }
 
-// prefixLengthValidator refuses a prefix length outside 20 to 24, as the API does.
 type prefixLengthValidator struct{}
 
 func (prefixLengthValidator) Description(context.Context) string {
@@ -150,8 +144,6 @@ func (prefixLengthValidator) ValidateInt64(_ context.Context, req validator.Int6
 	}
 }
 
-// applyVpc copies what the API says about the VPC into model. The project is not part of the answer: it stays what
-// the model holds.
 func applyVpc(model *vpcResourceModel, v *client.Vpc) {
 	model.ID = types.StringValue(v.ID)
 	model.Name = types.StringValue(v.Name)
@@ -170,9 +162,6 @@ func applyVpc(model *vpcResourceModel, v *client.Vpc) {
 	}
 }
 
-// Create asks for the VPC with a fresh Idempotency-Key, keeps what it knows in the state at once so that a failed build
-// can still be destroyed, then waits until the VPC is active. A build that ends in status error fails with the
-// platform's reason.
 func (r *VpcResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan vpcResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -233,8 +222,6 @@ func (r *VpcResource) Create(ctx context.Context, req resource.CreateRequest, re
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Read refreshes state from the API. The vpc 404, or status deleted, removes the resource from state; any other 404
-// (the project, the organization) is an error.
 func (r *VpcResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var state vpcResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -258,7 +245,6 @@ func (r *VpcResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 }
 
-// Update is reached only to resolve computed values: every attribute that can change replaces the VPC.
 func (r *VpcResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var plan vpcResourceModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
@@ -274,11 +260,6 @@ func (r *VpcResource) Update(ctx context.Context, req resource.UpdateRequest, re
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
-// Delete asks for the VPC to be removed and waits until it is gone. The VPC stays visible (status deleting) until the
-// cloud has let go of it. A VPC that is gone already is what destroy wanted; a 409 operation_in_flight is believed to
-// mean "a delete is already running" only after the VPC is read back (the API also answers it while a create runs); a
-// VPC that still holds subnets is refused with the API's code. A delete that ends in status error fails at once with the
-// platform's reason instead of waiting out the timeout.
 func (r *VpcResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var state vpcResourceModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
@@ -313,9 +294,6 @@ func (r *VpcResource) Delete(ctx context.Context, req resource.DeleteRequest, re
 	}
 }
 
-// deleteAlreadyRunning reports whether err, from a DELETE, only says that a delete of the VPC is already underway:
-// 409 operation_in_flight, and the VPC reads deleting (or is gone). The same 409 is the answer while another operation,
-// a create for instance, runs, and then it is a refusal to show.
 func (r *VpcResource) deleteAlreadyRunning(ctx context.Context, project, id string, err error) bool {
 	if !operationInFlight(err) {
 		return false
@@ -327,13 +305,11 @@ func (r *VpcResource) deleteAlreadyRunning(ctx context.Context, project, id stri
 	return getErr == nil && (v.Status == "deleting" || v.Status == "deleted")
 }
 
-// operationInFlight reports whether err is the 409 that says another operation already runs for the resource.
 func operationInFlight(err error) bool {
 	var apiErr *client.APIError
 	return errors.As(err, &apiErr) && apiErr.Status == http.StatusConflict && apiErr.Code == "operation_in_flight"
 }
 
-// ImportState imports "<project id>/<vpc id>": a VPC is addressed through its project.
 func (r *VpcResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	project, id, ok := strings.Cut(req.ID, "/")
 	if !ok || project == "" || id == "" || strings.Contains(id, "/") {

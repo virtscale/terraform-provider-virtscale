@@ -9,9 +9,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// Acceptance tests of virtscale_s3_access_key against the fake (TF_ACC=1). The secret is in the answer that mints the
-// key and nowhere else: the resource keeps it in the state, marked sensitive, and cannot get it back on import.
-
 const canarySecret = "canary-s3-secret-0001"
 
 func accessKeyConfig(fake *fakeAPI, key string) string {
@@ -53,11 +50,11 @@ func TestAccS3AccessKeyResource_Lifecycle(t *testing.T) {
 					},
 				),
 			},
-			{ // The secret stays in the state; a refresh does not lose it.
+			{
 				Config: accessKeyConfig(fake, "storage"),
 				Check:  resource.TestCheckResourceAttr("virtscale_s3_access_key.test", "secret_access_key", canarySecret),
 			},
-			{ // Import fills what the API still knows; the secret is not among it: it is null, not "".
+			{
 				ResourceName:            "virtscale_s3_access_key.test",
 				ImportState:             true,
 				ImportStateVerify:       true,
@@ -72,7 +69,7 @@ func TestAccS3AccessKeyResource_Lifecycle(t *testing.T) {
 					return nil
 				},
 			},
-			{ // Without the resource the key is revoked, and the destroy waited until it was.
+			{
 				Config: testAccProviderBlockWith(fake, "storage", testOrgID),
 				Check: func(*terraform.State) error {
 					if k, ok := fake.AccessKey(id); !ok || k.State != "revoked" {
@@ -85,8 +82,6 @@ func TestAccS3AccessKeyResource_Lifecycle(t *testing.T) {
 	})
 }
 
-// A create that is repeated after a lost answer meets the stored replay, which has no secret: the key exists, so it
-// is kept in the state (to be revoked) and the error says what happened.
 func TestAccS3AccessKeyResource_ALostAnswerLeavesNoSecretAndSaysSo(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.AddKey("storage", "storage:write")
@@ -100,7 +95,7 @@ func TestAccS3AccessKeyResource_ALostAnswerLeavesNoSecretAndSaysSo(t *testing.T)
 				Config:      accessKeyConfig(fake, "storage"),
 				ExpectError: wrapSafeInOrder("Access Key Secret Not Returned", "was created but its secret was not returned", "destroy"),
 			},
-			{ // The key is in the state (tainted by the error) and its secret is null, not "".
+			{
 				RefreshState:       true,
 				ExpectNonEmptyPlan: true,
 				Check: resource.ComposeAggregateTestCheckFunc(
@@ -148,7 +143,6 @@ func TestAccS3AccessKeyResource_AKeyWithoutTheStorageScopeIsToldSo(t *testing.T)
 	})
 }
 
-// A 404 about the organization is not a 404 about the key: it stays in state, with its secret, and the error is shown.
 func TestAccS3AccessKeyResource_WrongOrganizationKeepsTheResourceInState(t *testing.T) {
 	fake := newFakeAPI(t, "test-api-key", testOrgID)
 	fake.AddKey("storage", "storage:write")
